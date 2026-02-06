@@ -2,6 +2,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from app.api.routes import auth
 from app.core.config import settings
 
 app = FastAPI(
@@ -24,3 +25,6 @@ app.add_middleware(
 def health_check() -> dict:
     """Liveness probe used by Docker/CI and uptime checks."""
     return {"status": "ok", "environment": settings.environment}
+
+
+app.include_router(auth.router)
