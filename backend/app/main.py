@@ -2,7 +2,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, products, sales
+from app.api.routes import auth, ingestion, products, sales
 from app.core.config import settings
 
 app = FastAPI(
@@ -30,3 +30,4 @@ def health_check() -> dict:
 app.include_router(auth.router)
 app.include_router(products.router)
 app.include_router(sales.router)
+app.include_router(ingestion.router)
