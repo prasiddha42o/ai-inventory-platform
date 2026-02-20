@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from app.ml.models.base import ForecastModel
 from app.ml.models.linear import LinearRegressionModel
+from app.ml.models.prophet_model import ProphetModel
 from app.ml.models.random_forest import RandomForestModel
 from app.ml.models.xgboost_model import XGBoostModel
 
@@ -15,6 +16,7 @@ MODEL_REGISTRY: dict[str, type[ForecastModel]] = {
     LinearRegressionModel.name: LinearRegressionModel,
     RandomForestModel.name: RandomForestModel,
     XGBoostModel.name: XGBoostModel,
+    ProphetModel.name: ProphetModel,
 }
 
 
