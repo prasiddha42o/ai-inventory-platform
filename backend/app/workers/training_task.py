@@ -17,17 +17,15 @@ from sqlalchemy import select
 from app.db.session import SessionLocal
 from app.features.pipeline import build_feature_matrix
 from app.ml.bench import benchmark_models, pick_best_model
+from app.ml.data_loading import NON_FEATURE_COLUMNS, load_sales_frame
 from app.ml.models.registry import get_model
 from app.ml.tracking import log_job_summary, log_model_result
 from app.models.forecast_result import ForecastResult
 from app.models.product import Product
-from app.models.sales_record import SalesRecord
 from app.models.training_job import TrainingJob, TrainingJobStatus
 from app.workers.celery_app import celery_app
 
 logger = logging.getLogger(__name__)
-
-NON_FEATURE_COLUMNS = {"record_date", "quantity_sold", "id", "product_id"}
 
 
 def _try(fn, *args, **kwargs) -> None:
@@ -62,26 +60,6 @@ def _most_common_model(per_product_summaries: dict) -> str | None:
     return max(counts, key=counts.get)
 
 
-def _load_sales_frame(db, product_id: uuid.UUID) -> pd.DataFrame:
-    stmt = select(SalesRecord).where(SalesRecord.product_id == product_id).order_by(SalesRecord.record_date)
-    records = db.scalars(stmt).all()
-    return pd.DataFrame(
-        [
-            {
-                "record_date": r.record_date,
-                "quantity_sold": r.quantity_sold,
-                "unit_price": float(r.unit_price),
-                "is_promotion": r.is_promotion,
-                "discount_percentage": float(r.discount_percentage or 0),
-                "is_holiday": r.is_holiday,
-                "weather_condition": r.weather_condition,
-                "temperature_celsius": float(r.temperature_celsius) if r.temperature_celsius is not None else None,
-            }
-            for r in records
-        ]
-    )
-
-
 @celery_app.task(name="workers.run_training_job", bind=True)
 def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 30) -> dict:
     db = SessionLocal()
@@ -99,7 +77,7 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
 
         with _optional_mlflow_run(run_name=f"job-{job_id}", tags={"user_id": str(job.user_id)}):
             for product in products:
-                raw = _load_sales_frame(db, product.id)
+                raw = load_sales_frame(db, product.id)
                 if len(raw) < min_train_size + horizon:
                     continue  # not enough history yet for this SKU -- skip, don't fail the whole job
 
