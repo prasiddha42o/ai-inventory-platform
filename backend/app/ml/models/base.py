@@ -35,3 +35,9 @@ class ForecastModel(ABC):
     @property
     def is_fitted(self) -> bool:
         return self._is_fitted
+
+    @property
+    def native_model(self):
+        """The underlying library estimator (sklearn/xgboost/...), for tools like SHAP
+        that need to introspect it directly rather than going through fit/predict."""
+        return getattr(self, "_model", None)
