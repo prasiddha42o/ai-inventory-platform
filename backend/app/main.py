@@ -2,7 +2,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.api.routes import auth, explanations, ingestion, inventory, products, sales, training
+from app.api.routes import auth, explanations, ingestion, inventory, products, sales, simulation, training
 from app.core.config import settings
 
 app = FastAPI(
@@ -34,3 +34,4 @@ app.include_router(ingestion.router)
 app.include_router(training.router)
 app.include_router(inventory.router)
 app.include_router(explanations.router)
+app.include_router(simulation.router)
