@@ -1,0 +1,16 @@
+[run]
+source = app
+omit =
+    app/tests/*
+    app/ml/models/lstm_model.py
+    app/ml/models/prophet_model.py
+    app/workers/*
+
+[report]
+# NFR-QUAL-01: >=80% coverage target for feature engineering + loss metric
+# calculations specifically (app/features, app/ml/metrics, app/inventory) --
+# the omit list above excludes the heavy/IO-bound modules (Celery tasks,
+# torch/Prophet wrappers) that are better covered by integration tests than
+# unit coverage percentage.
+fail_under = 80
+show_missing = True
