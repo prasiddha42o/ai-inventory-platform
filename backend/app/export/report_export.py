@@ -66,11 +66,11 @@ def export_forecast_excel(rows: list[ForecastRow], recommendation: Recommendatio
 
 
 def export_summary_pdf(recommendation: RecommendationSummary, rows: list[ForecastRow]) -> bytes:
+    from reportlab.lib import colors
     from reportlab.lib.pagesizes import letter
+    from reportlab.lib.styles import getSampleStyleSheet
     from reportlab.lib.units import inch
     from reportlab.platypus import Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
-    from reportlab.lib import colors
-    from reportlab.lib.styles import getSampleStyleSheet
 
     buffer = io.BytesIO()
     doc = SimpleDocTemplate(buffer, pagesize=letter)
