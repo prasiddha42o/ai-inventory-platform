@@ -1,0 +1,73 @@
+export interface Product {
+  id: string;
+  sku: string;
+  name: string;
+  category: string | null;
+  brand: string | null;
+  supplier: string | null;
+  purchase_price: number;
+  selling_price: number;
+  current_stock: number;
+  min_stock: number;
+  max_stock: number;
+  lead_time_days: number;
+  unit: string;
+}
+
+export interface TrainingJob {
+  id: string;
+  status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
+  selected_models: string[];
+  best_model_name: string | null;
+  metrics_summary: Record<string, { best_model: string; metrics: Record<string, number> }> | null;
+  error_message: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+}
+
+export interface ForecastResult {
+  id: string;
+  forecast_date: string;
+  predicted_quantity: number;
+  model_used: string;
+}
+
+export type UrgencyStatus = "CRITICAL" | "WARNING" | "OPTIMAL" | "OVERSTOCKED";
+
+export interface InventoryRecommendation {
+  id: string;
+  product_id: string;
+  generated_at: string;
+  forecast_horizon_days: number;
+  predicted_demand: number;
+  current_stock: number;
+  safety_stock: number;
+  reorder_point: number;
+  recommended_purchase_qty: number;
+  urgency_status: UrgencyStatus;
+}
+
+export interface FeatureContribution {
+  feature: string;
+  value: number;
+  contribution: number;
+}
+
+export interface ForecastExplanation {
+  product_id: string;
+  model_used: string;
+  baseline: number;
+  predicted_total: number;
+  contributions: FeatureContribution[];
+}
+
+export interface ScenarioResult {
+  baseline_avg_daily_demand: number;
+  adjusted_avg_daily_demand: number;
+  adjusted_lead_time_days: number;
+  safety_stock: number;
+  reorder_point: number;
+  recommended_order_qty: number;
+  days_of_supply: number | null;
+  urgency_status: UrgencyStatus;
+}

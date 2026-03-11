@@ -19,6 +19,7 @@ node_modules/
 out/
 frontend/.env*.local
 frontend/dist/
+frontend/*.tsbuildinfo
 
 # Env files
 .env
