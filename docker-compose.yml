@@ -1,19 +1,9 @@
 services:
-  postgres:
-    image: postgres:16-alpine
-    environment:
-      POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
-      POSTGRES_DB: inventory_ai
-    ports:
-      - "5432:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U postgres"]
-      interval: 5s
-      timeout: 5s
-      retries: 5
+  # Postgres is provided by Neon (serverless) rather than a local container --
+  # set DATABASE_URL / ASYNC_DATABASE_URL in backend/.env to your Neon
+  # connection string (see backend/.env.example). Neon requires SSL:
+  #   DATABASE_URL=postgresql+psycopg2://user:pass@host/db?sslmode=require
+  #   ASYNC_DATABASE_URL=postgresql+asyncpg://user:pass@host/db?ssl=require
 
   redis:
     image: redis:7-alpine
@@ -43,7 +33,8 @@ services:
       dockerfile: Dockerfile
     env_file: ./backend/.env
     environment:
-      DATABASE_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/inventory_ai
+      # DATABASE_URL / ASYNC_DATABASE_URL intentionally NOT overridden here --
+      # they come from backend/.env (Neon), unlike the local-only services below.
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
@@ -51,8 +42,6 @@ services:
     ports:
       - "8000:8000"
     depends_on:
-      postgres:
-        condition: service_healthy
       redis:
         condition: service_healthy
     command: >
@@ -65,14 +54,11 @@ services:
       dockerfile: Dockerfile.worker
     env_file: ./backend/.env
     environment:
-      DATABASE_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/inventory_ai
       REDIS_URL: redis://redis:6379/0
       CELERY_BROKER_URL: redis://redis:6379/0
       CELERY_RESULT_BACKEND: redis://redis:6379/1
       MLFLOW_TRACKING_URI: http://mlflow:5000
     depends_on:
-      postgres:
-        condition: service_healthy
       redis:
         condition: service_healthy
 
@@ -88,5 +74,4 @@ services:
       - backend
 
 volumes:
-  postgres_data:
   mlflow_data:
