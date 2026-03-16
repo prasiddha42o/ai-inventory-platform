@@ -9,7 +9,7 @@ websockets==13.1
 
 # Auth
 python-jose[cryptography]==3.3.0
-passlib[bcrypt]==1.7.4
+bcrypt==4.2.0  # direct dependency -- see app/core/security.py for why passlib was dropped
 
 # DB
 sqlalchemy==2.0.35
@@ -37,7 +37,6 @@ optuna==3.6.1
 # Export
 reportlab==4.2.2
 openpyxl==3.1.5
-
 
 # Testing
 pytest==8.3.3
