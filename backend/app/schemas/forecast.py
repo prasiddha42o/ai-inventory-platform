@@ -5,7 +5,10 @@ from pydantic import BaseModel, ConfigDict
 
 
 class ForecastResultRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
+    # protected_namespaces=() -- `model_used` is our field name, not pydantic's
+    # internal `model_*` namespace, but pydantic warns on the prefix collision
+    # by default.
+    model_config = ConfigDict(from_attributes=True, protected_namespaces=())
 
     id: uuid.UUID
     forecast_date: date

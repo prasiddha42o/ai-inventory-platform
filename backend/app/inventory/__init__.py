@@ -3,6 +3,7 @@ from app.inventory.optimisation import (
     recommended_order_quantity,
     reorder_point,
     safety_stock,
+    z_score_for_service_level,
 )
 from app.inventory.risk import UrgencyStatus, classify_risk
 
@@ -13,4 +14,5 @@ __all__ = [
     "days_of_supply",
     "classify_risk",
     "UrgencyStatus",
+    "z_score_for_service_level",
 ]
