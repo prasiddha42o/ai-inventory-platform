@@ -53,7 +53,7 @@ docker compose up --build
 
 - API: http://localhost:8000/docs
 - App: http://localhost:3000
-- MLflow: http://localhost:5000
+- MLflow: http://localhost:5001 (mapped off 5000 to dodge macOS AirPlay Receiver)
 
 See [`backend/README.md`](backend/README.md) and [`frontend/README.md`](frontend/README.md)
 for service-specific setup and running things outside Docker.

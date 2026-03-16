@@ -23,7 +23,10 @@ services:
              --backend-store-uri sqlite:///mlflow.db
              --default-artifact-root /mlartifacts"
     ports:
-      - "5000:5000"
+      # host-side 5001 -> container 5000: port 5000 is commonly claimed on
+      # macOS by AirPlay Receiver (Control Center). Services inside the
+      # compose network still reach this at mlflow:5000, unaffected.
+      - "5001:5000"
     volumes:
       - mlflow_data:/mlartifacts
 
