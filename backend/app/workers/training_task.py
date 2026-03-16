@@ -11,10 +11,10 @@ import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 
-import pandas as pd
 from sqlalchemy import select
 
 from app.db.session import SessionLocal
+from app.features.future_frame import build_future_feature_frame
 from app.features.pipeline import build_feature_matrix
 from app.ml.bench import benchmark_models, pick_best_model
 from app.ml.data_loading import NON_FEATURE_COLUMNS, load_sales_frame
@@ -104,12 +104,8 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                     "metrics": best.mean_metrics,
                 }
 
-                last_date = featured["record_date"].max()
-                future_dates = pd.date_range(last_date + pd.Timedelta(days=1), periods=horizon)
-                future_df = pd.DataFrame({"record_date": future_dates})
-                for col in feature_columns:
-                    if col not in ("record_date",):
-                        future_df[col] = featured[col].iloc[-1]
+                future_df = build_future_feature_frame(featured, feature_columns, horizon)
+                future_dates = future_df["record_date"]
 
                 winner = get_model(best.model_name)
                 if best.model_name in ("prophet", "pytorch_lstm"):
