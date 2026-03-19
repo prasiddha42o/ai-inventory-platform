@@ -34,12 +34,21 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+function serializeBody(body: unknown): BodyInit | undefined {
+  if (body === undefined) return undefined;
+  // FormData (file uploads) must pass through untouched -- JSON.stringify on
+  // a FormData instance silently produces "{}" rather than throwing, so this
+  // was a real bug: request() already special-cases FormData to skip setting
+  // a Content-Type header (letting the browser set the multipart boundary),
+  // but api.post/api.patch below stringified every body unconditionally.
+  if (body instanceof FormData) return body;
+  return JSON.stringify(body);
+}
+
 export const api = {
   get: <T>(path: string) => request<T>(path),
-  post: <T>(path: string, body?: unknown) =>
-    request<T>(path, { method: "POST", body: body ? JSON.stringify(body) : undefined }),
-  patch: <T>(path: string, body?: unknown) =>
-    request<T>(path, { method: "PATCH", body: body ? JSON.stringify(body) : undefined }),
+  post: <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body: serializeBody(body) }),
+  patch: <T>(path: string, body?: unknown) => request<T>(path, { method: "PATCH", body: serializeBody(body) }),
   delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),
 };
 

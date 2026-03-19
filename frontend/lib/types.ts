@@ -71,3 +71,43 @@ export interface ScenarioResult {
   days_of_supply: number | null;
   urgency_status: UrgencyStatus;
 }
+
+export interface ColumnMapping {
+  canonical_field: string;
+  source_column: string | null;
+  confidence: number;
+  needs_manual_review: boolean;
+}
+
+export interface CsvPreviewResponse {
+  upload_token: string;
+  headers: string[];
+  sample_rows: Record<string, string | number>[];
+  mappings: ColumnMapping[];
+  unresolved_required_fields: string[];
+}
+
+export interface CsvCommitResponse {
+  rows_received: number;
+  rows_inserted: number;
+  rows_rejected: number;
+  rejected_reasons: string[];
+}
+
+export interface PredictionRequest {
+  model_name: string;
+  forecast_date: string;
+  unit_price?: number;
+  promo_active?: boolean;
+  discount_percentage?: number;
+  is_holiday?: boolean;
+  weather_condition?: string;
+  temperature_celsius?: number;
+}
+
+export interface PredictionResponse {
+  model_used: string;
+  forecast_date: string;
+  predicted_quantity: number;
+  features_used: Record<string, number | boolean>;
+}

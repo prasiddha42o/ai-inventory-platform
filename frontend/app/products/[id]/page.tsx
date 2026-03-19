@@ -98,6 +98,12 @@ export default function ProductDetailPage({ params }: { params: { id: string } }
               </p>
             </div>
             <div className="flex gap-2">
+              <Link href={`/products/${product.id}/upload`}>
+                <Button variant="outline">Upload CSV</Button>
+              </Link>
+              <Link href={`/products/${product.id}/predict`}>
+                <Button variant="outline">Predict</Button>
+              </Link>
               <Link href={`/forecasts?product=${product.id}`}>
                 <Button variant="outline">View forecasts</Button>
               </Link>
