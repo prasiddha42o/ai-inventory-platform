@@ -34,6 +34,9 @@ backend/mlruns/
 # Alembic
 backend/app/db/versions/__pycache__/
 
+# Jupyter
+.ipynb_checkpoints/
+
 # OS / editor
 .DS_Store
 .vscode/
