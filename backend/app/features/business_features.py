@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pandas as pd
 
-_WEATHER_CODES = {"clear": 0, "cloudy": 1, "rain": 2, "snow": 3, "storm": 4, "unknown": -1}
+WEATHER_CODES = {"clear": 0, "cloudy": 1, "rain": 2, "snow": 3, "storm": 4, "unknown": -1}
 
 
 def add_business_features(df: pd.DataFrame) -> pd.DataFrame:
@@ -20,7 +20,7 @@ def add_business_features(df: pd.DataFrame) -> pd.DataFrame:
 
     if "weather_condition" in df.columns:
         df["weather_code"] = (
-            df["weather_condition"].fillna("unknown").str.lower().map(_WEATHER_CODES).fillna(-1).astype(int)
+            df["weather_condition"].fillna("unknown").str.lower().map(WEATHER_CODES).fillna(-1).astype(int)
         )
 
     return df
