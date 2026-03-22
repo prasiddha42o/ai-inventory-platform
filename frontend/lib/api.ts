@@ -27,6 +27,17 @@ async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));
+    if (res.status === 401 && typeof window !== "undefined") {
+      // Token missing/expired/invalid -- AppShell guards page mount, but this
+      // covers a token going stale mid-session (e.g. expires while the tab is
+      // open). Without it, every protected call just 401s forever with no
+      // visible feedback, which is exactly the "site is broken" symptom this
+      // was written to fix.
+      localStorage.removeItem("access_token");
+      if (!window.location.pathname.startsWith("/login")) {
+        window.location.href = "/login";
+      }
+    }
     throw new ApiError(res.status, body.detail ?? "Request failed");
   }
 

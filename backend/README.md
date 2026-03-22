@@ -2,7 +2,11 @@
 
 ## Local dev (without Docker)
 
+Run all of this from **this directory** (`backend/`), not the repo root —
+`requirements-dev.txt`, `.env.example`, and the `app` package all live here.
+
 ```bash
+cd backend   # skip if you're already here
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
 cp .env.example .env

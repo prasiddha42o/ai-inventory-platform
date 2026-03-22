@@ -1,10 +1,11 @@
 "use client";
 
+import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { LayoutDashboard, Package, LineChart, SlidersHorizontal, LogOut } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { logout } from "@/lib/api";
+import { isAuthenticated, logout } from "@/lib/api";
 
 const NAV_ITEMS = [
   { href: "/dashboard", label: "Dashboard", icon: LayoutDashboard },
@@ -16,6 +17,22 @@ const NAV_ITEMS = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
+  const [authChecked, setAuthChecked] = useState(false);
+
+  useEffect(() => {
+    // Every page under AppShell fires API calls on mount. Without this guard
+    // they'd fire anyway (with no token, or a stale one), 401, and just leave
+    // the page looking broken with no explanation -- reproduced directly:
+    // visiting /dashboard/etc. unauthenticated silently renders empty state
+    // behind a wall of console 401s instead of sending you to /login.
+    if (!isAuthenticated()) {
+      router.replace("/login");
+      return;
+    }
+    setAuthChecked(true);
+  }, [router]);
+
+  if (!authChecked) return null;
 
   return (
     <div className="flex min-h-screen">

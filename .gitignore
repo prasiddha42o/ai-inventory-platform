@@ -31,6 +31,9 @@ mlruns/
 mlartifacts/
 backend/mlruns/
 
+# Redis persistence (written wherever redis-server happens to be started from)
+dump.rdb
+
 # Alembic
 backend/app/db/versions/__pycache__/
 
