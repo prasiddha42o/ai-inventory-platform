@@ -36,6 +36,8 @@ backend/app/db/versions/__pycache__/
 
 # Jupyter
 .ipynb_checkpoints/
+notebooks/artifacts/
+notebooks/figures/
 
 # OS / editor
 .DS_Store
