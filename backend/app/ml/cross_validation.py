@@ -24,14 +24,27 @@ def rolling_splits(
     horizon: int,
     min_train_size: int,
     step: int | None = None,
+    gap: int | None = None,
 ) -> list[Fold]:
     """Yields expanding-window folds over a date-sorted DataFrame.
 
-    Fold i trains on rows [0, min_train_size + i*step) and tests on the next
-    `horizon` rows immediately after -- never touching data from the future
-    relative to that fold's training cutoff.
+    Fold i tests on rows [cutoff, cutoff+horizon) and trains on rows
+    [0, cutoff-gap) -- never touching data whose *target* window overlaps
+    the test window, which is what "never touch data from the future"
+    actually requires once `df` carries a direct multi-horizon target
+    (app.ml.targets) rather than a same-day one.
+
+    Why `gap` exists at all: with a same-day target, train=[0,cutoff) and
+    test=[cutoff,cutoff+horizon) never overlap on target values, so no gap
+    was needed. A direct horizon target changes that -- row `cutoff-1`'s
+    target is sum(quantity_sold[cutoff : cutoff+horizon)), i.e. it's built
+    *from* the test window. Training on that row would leak the test
+    window's own values into the model as a label. `gap` (default `horizon`)
+    excludes every training row whose target window reaches into or past
+    `cutoff`: a row `t` is only used for training if `t + horizon <= cutoff`.
     """
     step = step or horizon
+    gap = horizon if gap is None else gap
     df = df.sort_values("record_date").reset_index(drop=True)
 
     folds: list[Fold] = []
@@ -39,9 +52,15 @@ def rolling_splits(
     fold_index = 0
 
     while cutoff + horizon <= len(df):
-        train = df.iloc[:cutoff]
+        # rows satisfying t + gap <= cutoff, i.e. t <= cutoff - gap, i.e.
+        # the first (cutoff - gap + 1) rows (0-indexed) -- clamped at 0 so an
+        # early cutoff with a large gap just yields an empty (skipped) fold
+        # rather than a negative slice.
+        train_end = max(0, cutoff - gap + 1)
+        train = df.iloc[:train_end]
         test = df.iloc[cutoff : cutoff + horizon]
-        folds.append(Fold(train=train, test=test, fold_index=fold_index))
+        if len(train) > 0:
+            folds.append(Fold(train=train, test=test, fold_index=fold_index))
         cutoff += step
         fold_index += 1
 

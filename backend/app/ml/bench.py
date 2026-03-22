@@ -1,5 +1,15 @@
 """Benchmarks candidate models against rolling CV folds and picks a winner.
 
+Every model is scored on the same thing: total demand over the next
+`horizon` days from a forecast origin (app.ml.targets.add_horizon_target),
+not a same-day value. Tree/linear models predict that directly from a single
+row's origin-day features. Prophet and LSTM don't take a feature matrix at
+all -- they're fit on the raw daily history and asked to forecast `horizon`
+individual days, which are then summed into one number so their score is on
+the same scale as everyone else's, even though the *shape* of what they're
+evaluated on (H day-level predictions summed, vs. one direct H-day
+prediction) necessarily differs by model family.
+
 Each (model, fold) pair trains in its own subprocess via ProcessPoolExecutor
 rather than in-process. Two independent reasons for that, not just one:
 
@@ -24,11 +34,19 @@ from app.ml.cross_validation import rolling_splits
 from app.ml.metrics import compute_all_metrics
 from app.ml.models.registry import get_model
 
+DAILY_HISTORY_MODELS = {"prophet", "pytorch_lstm"}
+
 
 @dataclass
 class ModelBenchResult:
     model_name: str
     fold_metrics: list[dict[str, float]] = field(default_factory=list)
+    # signed (predicted - actual) residuals, in target-column units (i.e. total
+    # demand over `horizon` days, not a per-day figure) -- accumulated across
+    # every fold's every test point, for app.inventory to derive a genuine
+    # forecast-error sigma_d rather than the spread of the predictions
+    # themselves (see routes/inventory.py's residual_std usage).
+    residuals: list[float] = field(default_factory=list)
     error: str | None = None
 
     @property
@@ -51,18 +69,26 @@ def _train_and_evaluate_fold(
     try:
         model = get_model(model_name, **hyperparameters)
 
-        if model_name in ("prophet", "pytorch_lstm"):
-            # these two consume record_date + target directly rather than a flat feature matrix
-            X_train, y_train = train_df, train_df[target_column]
-            X_test = test_df
+        if model_name in DAILY_HISTORY_MODELS:
+            # Fit on daily quantity_sold (their native mode), predict one
+            # value per test-block day, then sum into a single H-day total
+            # so it's comparable to the direct-target models' one prediction.
+            model.fit(train_df, train_df["quantity_sold"])
+            daily_preds = model.predict(test_df)
+            pred_total = float(np.sum(daily_preds))
+            true_total = float(test_df["quantity_sold"].sum())
+            metrics = compute_all_metrics(np.array([true_total]), np.array([pred_total]))
+            residuals = [pred_total - true_total]
         else:
             X_train, y_train = train_df[feature_columns], train_df[target_column]
             X_test = test_df[feature_columns]
+            model.fit(X_train, y_train)
+            preds = np.asarray(model.predict(X_test), dtype=float)
+            true_values = test_df[target_column].to_numpy(dtype=float)
+            metrics = compute_all_metrics(true_values, preds)
+            residuals = (preds - true_values).tolist()
 
-        model.fit(X_train, y_train)
-        preds = model.predict(X_test)
-        metrics = compute_all_metrics(test_df[target_column].to_numpy(dtype=float), np.asarray(preds, dtype=float))
-        return {"ok": True, "metrics": metrics}
+        return {"ok": True, "metrics": metrics, "residuals": residuals}
     except Exception as exc:  # surfaced to the caller as a per-fold failure, not a crash
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -71,12 +97,18 @@ def benchmark_models(
     df: pd.DataFrame,
     model_names: list[str],
     feature_columns: list[str],
-    target_column: str = "quantity_sold",
+    target_column: str,
     horizon: int = 7,
     min_train_size: int = 30,
     hyperparameters: dict[str, dict] | None = None,
     max_workers: int = 4,
 ) -> list[ModelBenchResult]:
+    """`df` must already carry `target_column` (see app.ml.targets) and have
+    had its trailing NaN-target rows dropped -- this function doesn't build
+    the target itself, since Prophet/LSTM need the raw daily frame *and* the
+    same fold boundaries as everyone else, and building it twice invites the
+    two paths drifting apart.
+    """
     hyperparameters = hyperparameters or {}
     folds = rolling_splits(df, horizon=horizon, min_train_size=min_train_size)
     if not folds:
@@ -111,6 +143,7 @@ def benchmark_models(
             outcome = future.result()
             if outcome["ok"]:
                 results[name].fold_metrics.append(outcome["metrics"])
+                results[name].residuals.extend(outcome["residuals"])
             else:
                 results[name].error = outcome["error"]
 

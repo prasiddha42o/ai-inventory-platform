@@ -3,22 +3,37 @@
 Flow: load the workspace's sales history -> build features per product ->
 benchmark the requested candidate models via rolling CV -> persist the
 winning model's forecast + a metrics summary back onto the job row.
+
+Every model now predicts one number per product: cumulative demand over the
+next `horizon` days from today (app.ml.targets), not `horizon` separate
+daily values -- see that module's docstring for why. ForecastResult is still
+a per-day table (the dashboard/DemandTrendChart consume it that way), so the
+single predicted total is spread evenly across `horizon` ForecastResult rows.
+That's a deliberate display-only simplification, not a claim that demand is
+flat day to day -- app.inventory only ever reads the total back out via
+sum()/mean() over these rows, so the even split doesn't distort the numbers
+that actually drive reordering, only the shape of the daily chart line.
 """
 from __future__ import annotations
 
 import logging
+import statistics
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from math import sqrt
 
+import numpy as np
+import pandas as pd
 from sqlalchemy import select
 
 from app.db.session import SessionLocal
-from app.features.future_frame import build_future_feature_frame
+from app.features.future_frame import build_forecast_origin_row
 from app.features.pipeline import build_feature_matrix
 from app.ml.bench import benchmark_models, pick_best_model
 from app.ml.data_loading import NON_FEATURE_COLUMNS, load_sales_frame
 from app.ml.models.registry import get_model
+from app.ml.targets import add_horizon_target, horizon_target_column
 from app.ml.tracking import log_job_summary, log_model_result
 from app.models.forecast_result import ForecastResult
 from app.models.product import Product
@@ -76,18 +91,32 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
         per_product_summaries = {}
 
         with _optional_mlflow_run(run_name=f"job-{job_id}", tags={"user_id": str(job.user_id)}):
+            target_col = horizon_target_column(horizon)
+
             for product in products:
                 raw = load_sales_frame(db, product.id)
                 if len(raw) < min_train_size + horizon:
                     continue  # not enough history yet for this SKU -- skip, don't fail the whole job
 
+                # Feature frame keeps every row with valid features, including
+                # the most recent one -- that last row is the forecast origin
+                # and has no target yet (there's no future to sum), so it
+                # must not be dropped for lacking one. The target frame is a
+                # separate, shorter view used only for training/CV: its
+                # trailing `horizon` rows lack a complete future window and
+                # are dropped by add_horizon_target + this dropna.
                 featured = build_feature_matrix(raw).dropna()
                 feature_columns = [c for c in featured.columns if c not in NON_FEATURE_COLUMNS]
+                if len(featured) < min_train_size + horizon:
+                    continue
+
+                target_frame = add_horizon_target(featured, horizon).dropna(subset=[target_col])
 
                 results = benchmark_models(
-                    featured,
+                    target_frame,
                     model_names=list(job.selected_models),
                     feature_columns=feature_columns,
+                    target_column=target_col,
                     horizon=horizon,
                     min_train_size=min_train_size,
                 )
@@ -99,29 +128,57 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                     if result.fold_metrics:
                         _try(log_model_result, result.model_name, {}, result.mean_metrics)
 
+                # residuals are signed (predicted - actual) errors on the
+                # *horizon-cumulative* target; dividing by sqrt(horizon)
+                # converts that into a per-day sigma_d under an i.i.d.-daily-
+                # error assumption, so app.inventory.optimisation.safety_stock
+                # (which applies its own sqrt(lead_time_days) scaling) isn't
+                # handed a figure that already bakes in this horizon.
+                residual_std = None
+                if len(best.residuals) > 1:
+                    residual_std = statistics.pstdev(best.residuals) / sqrt(horizon)
+
                 per_product_summaries[str(product.id)] = {
                     "best_model": best.model_name,
                     "metrics": best.mean_metrics,
+                    "residual_std": residual_std,
                 }
-
-                future_df = build_future_feature_frame(featured, feature_columns, horizon)
-                future_dates = future_df["record_date"]
 
                 winner = get_model(best.model_name)
                 if best.model_name in ("prophet", "pytorch_lstm"):
                     winner.fit(featured, featured["quantity_sold"])
-                    preds = winner.predict(future_df)
+                    origin_row = featured.iloc[[-1]]
+                    future_dates = pd.date_range(
+                        start=origin_row["record_date"].iloc[0] + pd.Timedelta(days=1),
+                        periods=horizon,
+                        freq="D",
+                    )
+                    future_frame = pd.DataFrame({"record_date": future_dates})
+                    predicted_total = float(np.sum(winner.predict(future_frame)))
                 else:
-                    winner.fit(featured[feature_columns], featured["quantity_sold"])
-                    preds = winner.predict(future_df[feature_columns])
+                    # Fit on target_frame, not featured: target_frame's rows
+                    # are the ones with a complete target (a strict prefix of
+                    # featured, per add_horizon_target's trailing-NaN dropna
+                    # above) -- pulling X and y from different-length frames
+                    # would silently misalign them.
+                    winner.fit(target_frame[feature_columns], target_frame[target_col])
+                    origin_row = build_forecast_origin_row(featured, feature_columns)
+                    predicted_total = float(winner.predict(origin_row[feature_columns])[0])
 
-                for forecast_date, predicted in zip(future_dates, preds):
+                # ForecastResult is a per-day table; spread the single
+                # horizon total evenly across `horizon` days starting
+                # tomorrow. See this module's docstring for why that's an
+                # acceptable simplification here.
+                per_day = predicted_total / horizon
+                origin_date = featured["record_date"].iloc[-1]
+                for day_offset in range(1, horizon + 1):
+                    forecast_date = origin_date + pd.Timedelta(days=day_offset)
                     db.add(
                         ForecastResult(
                             job_id=job.id,
                             product_id=product.id,
                             forecast_date=forecast_date.date(),
-                            predicted_quantity=round(float(predicted), 2),
+                            predicted_quantity=round(per_day, 2),
                             model_used=best.model_name,
                         )
                     )
