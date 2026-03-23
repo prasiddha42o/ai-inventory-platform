@@ -30,3 +30,7 @@ class InventoryRecommendation(Base):
     reorder_point: Mapped[int] = mapped_column(Integer, nullable=False)
     recommended_purchase_qty: Mapped[int] = mapped_column(Integer, nullable=False)
     urgency_status: Mapped[str] = mapped_column(String(32), nullable=False)
+    # "model_residual" (sigma_d came from persisted per-fold forecast error)
+    # or "historical_fallback" (no residual data yet, fell back to the std
+    # of actual historical demand) -- see app.api.routes.inventory.
+    demand_std_source: Mapped[str] = mapped_column(String(32), nullable=False, default="historical_fallback")

@@ -17,6 +17,7 @@ class InventoryRecommendationRead(BaseModel):
     reorder_point: int
     recommended_purchase_qty: int
     urgency_status: str
+    demand_std_source: str
 
 
 class GenerateRecommendationRequest(BaseModel):

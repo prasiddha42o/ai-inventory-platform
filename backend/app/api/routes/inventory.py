@@ -32,23 +32,46 @@ def _get_owned_product(db: Session, product_id: uuid.UUID, user: User) -> Produc
     return product
 
 
-def _latest_forecast_quantities(db: Session, product: Product) -> list[float]:
-    latest_job_id = db.scalar(
-        select(ForecastResult.job_id)
-        .join(TrainingJob, TrainingJob.id == ForecastResult.job_id)
+def _latest_completed_job(db: Session, product: Product) -> TrainingJob | None:
+    return db.scalar(
+        select(TrainingJob)
+        .join(ForecastResult, ForecastResult.job_id == TrainingJob.id)
         .where(ForecastResult.product_id == product.id, TrainingJob.status == TrainingJobStatus.COMPLETED)
         .order_by(TrainingJob.completed_at.desc())
         .limit(1)
     )
-    if latest_job_id is None:
-        return []
 
+
+def _forecast_quantities(db: Session, product: Product, job: TrainingJob) -> list[float]:
     rows = db.scalars(
         select(ForecastResult.predicted_quantity)
-        .where(ForecastResult.product_id == product.id, ForecastResult.job_id == latest_job_id)
+        .where(ForecastResult.product_id == product.id, ForecastResult.job_id == job.id)
         .order_by(ForecastResult.forecast_date)
     ).all()
     return [float(q) for q in rows]
+
+
+def _demand_std(db: Session, product: Product, job: TrainingJob) -> tuple[float, str]:
+    """Returns (sigma_d, source). Prefers the per-day forecast-error sigma
+    persisted onto the training job (app.workers.training_task) -- the
+    model's own actual error, not the spread of its own predictions, which
+    understates risk for a model that just forecasts a smooth/flat curve.
+    Falls back to the std of historical demand only when no residual data
+    exists yet (e.g. a job that predates this field, or a model with too few
+    folds to compute one) -- and says so, rather than silently substituting
+    a different number for the same field.
+    """
+    summary = (job.metrics_summary or {}).get(str(product.id)) or {}
+    residual_std = summary.get("residual_std")
+    if residual_std is not None:
+        return float(residual_std), "model_residual"
+
+    from app.ml.data_loading import load_sales_frame
+
+    history = load_sales_frame(db, product.id)
+    if len(history) > 1:
+        return float(history["quantity_sold"].std(ddof=0)), "historical_fallback"
+    return 0.0, "historical_fallback"
 
 
 @router.post(
@@ -64,7 +87,13 @@ def generate_recommendation(
 ) -> InventoryRecommendation:
     product = _get_owned_product(db, product_id, current_user)
 
-    forecasted = _latest_forecast_quantities(db, product)
+    job = _latest_completed_job(db, product)
+    if job is None:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "No completed forecast available for this product yet -- run a training job first",
+        )
+    forecasted = _forecast_quantities(db, product, job)
     if not forecasted:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
@@ -72,7 +101,7 @@ def generate_recommendation(
         )
 
     avg_daily_demand = statistics.fmean(forecasted)
-    demand_std = statistics.pstdev(forecasted) if len(forecasted) > 1 else 0.0
+    demand_std, demand_std_source = _demand_std(db, product, job)
     z = z_score_for_service_level(payload.service_level)
 
     ss = safety_stock(demand_std, product.lead_time_days, z_score=z)
@@ -101,6 +130,7 @@ def generate_recommendation(
         reorder_point=round(rop),
         recommended_purchase_qty=round(roq),
         urgency_status=risk,
+        demand_std_source=demand_std_source,
     )
     db.add(recommendation)
     db.commit()
