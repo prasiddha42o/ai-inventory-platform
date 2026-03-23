@@ -28,40 +28,55 @@ def rolling_splits(
 ) -> list[Fold]:
     """Yields expanding-window folds over a date-sorted DataFrame.
 
-    Fold i tests on rows [cutoff, cutoff+horizon) and trains on rows
-    [0, cutoff-gap) -- never touching data whose *target* window overlaps
-    the test window, which is what "never touch data from the future"
-    actually requires once `df` carries a direct multi-horizon target
-    (app.ml.targets) rather than a same-day one.
+    `min_train_size`, `horizon`, `step`, and `gap` are all day-counts, and
+    every fold boundary is computed from `record_date` values rather than
+    row positions -- fold i tests on the `horizon` calendar days starting
+    `min_train_size + i*step` days after the series' first date, and trains
+    on rows whose date is more than `gap` days before that. Cutting on
+    dates rather than `iloc` used to be equivalent only because
+    app.ingestion.cleaning.reindex_daily_calendar wasn't reindexing gaps out
+    of the calendar yet -- a missing day would silently shift every
+    row-position-based cutoff by one, handing a fold a day it thought was
+    `cutoff` but wasn't. Cutting on dates directly means a fold's boundary
+    means what it says even if a caller passes in ungapped-but-not-yet-
+    reindexed history (an older ingested product, a hand-built test frame).
 
-    Why `gap` exists at all: with a same-day target, train=[0,cutoff) and
-    test=[cutoff,cutoff+horizon) never overlap on target values, so no gap
-    was needed. A direct horizon target changes that -- row `cutoff-1`'s
-    target is sum(quantity_sold[cutoff : cutoff+horizon)), i.e. it's built
-    *from* the test window. Training on that row would leak the test
-    window's own values into the model as a label. `gap` (default `horizon`)
-    excludes every training row whose target window reaches into or past
-    `cutoff`: a row `t` is only used for training if `t + horizon <= cutoff`.
+    Why `gap` exists at all: with a same-day target, train=[start,cutoff)
+    and test=[cutoff,cutoff+horizon) never overlap on target values, so no
+    gap was needed. A direct horizon target (app.ml.targets) changes that --
+    the day before `cutoff`'s target is sum(quantity_sold[cutoff :
+    cutoff+horizon)), i.e. it's built *from* the test window. Training on
+    that row would leak the test window's own values into the model as a
+    label. `gap` (default `horizon`) excludes every training row whose
+    target window reaches into or past `cutoff`: a row dated `t` is only
+    used for training if `t + horizon <= cutoff`.
     """
     step = step or horizon
     gap = horizon if gap is None else gap
     df = df.sort_values("record_date").reset_index(drop=True)
+    dates = pd.to_datetime(df["record_date"])
+    start_date, end_date = dates.min(), dates.max()
 
     folds: list[Fold] = []
-    cutoff = min_train_size
+    day_offset = min_train_size
     fold_index = 0
 
-    while cutoff + horizon <= len(df):
-        # rows satisfying t + gap <= cutoff, i.e. t <= cutoff - gap, i.e.
-        # the first (cutoff - gap + 1) rows (0-indexed) -- clamped at 0 so an
-        # early cutoff with a large gap just yields an empty (skipped) fold
-        # rather than a negative slice.
-        train_end = max(0, cutoff - gap + 1)
-        train = df.iloc[:train_end]
-        test = df.iloc[cutoff : cutoff + horizon]
+    while True:
+        cutoff_date = start_date + pd.Timedelta(days=day_offset)
+        test_end_date = cutoff_date + pd.Timedelta(days=horizon)  # exclusive
+        if test_end_date > end_date + pd.Timedelta(days=1):
+            break
+
+        # a row dated `t` qualifies for training iff t + gap <= cutoff_date,
+        # i.e. t < cutoff_date - gap + 1 day, i.e. t < cutoff_date - (gap-1) days
+        train_cutoff_date = cutoff_date - pd.Timedelta(days=gap - 1)
+        train = df[dates < train_cutoff_date]
+        test = df[(dates >= cutoff_date) & (dates < test_end_date)]
+
         if len(train) > 0:
             folds.append(Fold(train=train, test=test, fold_index=fold_index))
-        cutoff += step
+
+        day_offset += step
         fold_index += 1
 
     return folds
