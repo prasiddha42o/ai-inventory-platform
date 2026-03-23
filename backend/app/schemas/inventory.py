@@ -23,3 +23,7 @@ class InventoryRecommendationRead(BaseModel):
 class GenerateRecommendationRequest(BaseModel):
     service_level: float = 0.95
     on_order: int = 0
+    # how often this product's stock is reviewed/reordered; target stock has
+    # to last until the *next* review, not just until the next delivery --
+    # see app.inventory.optimisation's module docstring.
+    review_period_days: int = 7

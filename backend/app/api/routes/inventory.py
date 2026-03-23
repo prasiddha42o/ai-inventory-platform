@@ -107,10 +107,12 @@ def generate_recommendation(
     ss = safety_stock(demand_std, product.lead_time_days, z_score=z)
     rop = reorder_point(avg_daily_demand, product.lead_time_days, ss)
     roq = recommended_order_quantity(
-        target_stock=product.max_stock,
+        avg_daily_demand=avg_daily_demand,
+        lead_time_days=product.lead_time_days,
+        safety_stock_units=ss,
         current_stock=product.current_stock,
         on_order=payload.on_order,
-        safety_stock_units=ss,
+        review_period_days=payload.review_period_days,
     )
     dos = days_of_supply(product.current_stock, avg_daily_demand)
     risk = classify_risk(

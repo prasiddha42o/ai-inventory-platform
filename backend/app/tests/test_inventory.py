@@ -39,19 +39,87 @@ class TestReorderPoint:
 
 
 class TestRecommendedOrderQuantity:
-    def test_matches_prd_formula_directly(self):
-        # max(0, Target Stock - Current Stock - On Order + Safety Stock)
-        result = recommended_order_quantity(target_stock=300, current_stock=100, on_order=20, safety_stock_units=15)
-        assert result == pytest.approx(300 - 100 - 20 + 15)
+    # target_stock = d_avg * (lead_time_days + review_period_days) + safety_stock_units
+    # (deliberately *not* product.max_stock -- see app.inventory.optimisation's
+    # module docstring for why a static per-product cap, disconnected from
+    # actual demand, produced the same order quantity for a slow- and a
+    # fast-moving SKU alike).
+
+    def test_matches_demand_derived_target_formula(self):
+        result = recommended_order_quantity(
+            avg_daily_demand=20, lead_time_days=7, safety_stock_units=15, current_stock=100, on_order=20,
+            review_period_days=7,
+        )
+        target_stock = 20 * (7 + 7) + 15
+        assert result == pytest.approx(target_stock - 100 - 20)
 
     def test_floors_at_zero_when_overstocked(self):
-        result = recommended_order_quantity(target_stock=100, current_stock=500, on_order=0, safety_stock_units=10)
+        result = recommended_order_quantity(
+            avg_daily_demand=5, lead_time_days=7, safety_stock_units=10, current_stock=500, on_order=0,
+        )
         assert result == 0.0
 
     def test_on_order_reduces_recommended_quantity(self):
-        base = recommended_order_quantity(target_stock=200, current_stock=50, on_order=0, safety_stock_units=10)
-        with_on_order = recommended_order_quantity(target_stock=200, current_stock=50, on_order=30, safety_stock_units=10)
+        base = recommended_order_quantity(
+            avg_daily_demand=20, lead_time_days=7, safety_stock_units=10, current_stock=50, on_order=0,
+        )
+        with_on_order = recommended_order_quantity(
+            avg_daily_demand=20, lead_time_days=7, safety_stock_units=10, current_stock=50, on_order=30,
+        )
         assert with_on_order == pytest.approx(base - 30)
+
+    def test_higher_demand_orders_more_for_the_same_current_stock(self):
+        # the bug this replaces: a static max_stock target gave a slow SKU
+        # (d_avg=2) and a fast one (d_avg=200) the same ROQ for the same
+        # current_stock, even though the fast one runs out far sooner.
+        slow = recommended_order_quantity(
+            avg_daily_demand=2, lead_time_days=7, safety_stock_units=5, current_stock=50, on_order=0,
+        )
+        fast = recommended_order_quantity(
+            avg_daily_demand=200, lead_time_days=7, safety_stock_units=5, current_stock=50, on_order=0,
+        )
+        assert fast > slow
+
+    def test_zero_review_period_still_covers_lead_time(self):
+        # review_period_days=0 degrades target_stock to d_avg*lead_time + SS,
+        # i.e. plain lead-time coverage with no extra review-cycle buffer.
+        result = recommended_order_quantity(
+            avg_daily_demand=10, lead_time_days=7, safety_stock_units=15, current_stock=0, on_order=0,
+            review_period_days=0,
+        )
+        assert result == pytest.approx(10 * 7 + 15)
+
+    def test_rejects_negative_inputs(self):
+        with pytest.raises(ValueError):
+            recommended_order_quantity(
+                avg_daily_demand=-1, lead_time_days=7, safety_stock_units=10, current_stock=0, on_order=0,
+            )
+        with pytest.raises(ValueError):
+            recommended_order_quantity(
+                avg_daily_demand=10, lead_time_days=7, safety_stock_units=10, current_stock=0, on_order=0,
+                review_period_days=-1,
+            )
+
+    @pytest.mark.parametrize(
+        "avg_daily_demand,lead_time_days,current_stock,safety_stock_units",
+        [(20, 7, 10, 15), (0, 7, 0, 0), (200, 3, 5000, 50), (5, 0, 0, 0), (5, 14, 40, 20)],
+    )
+    def test_ordering_up_to_target_never_undershoots_reorder_point(
+        self, avg_daily_demand, lead_time_days, current_stock, safety_stock_units
+    ):
+        # Regression guard for the bug this whole fix exists to close: ROQ
+        # must always bring stock to at least the reorder point (with
+        # on_order=0 -- see recommended_order_quantity's docstring for how
+        # a nonzero on_order legitimately changes this).
+        rop = reorder_point(avg_daily_demand, lead_time_days, safety_stock_units)
+        roq = recommended_order_quantity(
+            avg_daily_demand=avg_daily_demand,
+            lead_time_days=lead_time_days,
+            safety_stock_units=safety_stock_units,
+            current_stock=current_stock,
+            on_order=0,
+        )
+        assert current_stock + roq >= rop
 
 
 class TestDaysOfSupply:
