@@ -14,12 +14,40 @@ export interface Product {
   unit: string;
 }
 
+export interface ModelMetrics {
+  mae: number;
+  rmse: number;
+  mape: number;
+  smape: number;
+  // null when the training fold had no usable seasonal-naive scale (too
+  // little history, or a perfectly flat training window) -- see
+  // app.ml.metrics.seasonal_naive_scale. 1.0 = exactly as accurate as the
+  // seasonal-naive baseline on its own training fold; below 1 beats it.
+  mase: number | null;
+}
+
+export interface LeaderboardRow {
+  model_name: string;
+  metrics: ModelMetrics;
+  folds: number;
+}
+
+export interface ProductTrainingSummary {
+  best_model: string;
+  metrics: ModelMetrics;
+  // sigma_d source used for this product's safety stock: "model_residual"
+  // (persisted per-fold forecast error) or "historical_fallback" (no
+  // residual data yet, fell back to historical demand std).
+  residual_std: number | null;
+  leaderboard: LeaderboardRow[];
+}
+
 export interface TrainingJob {
   id: string;
   status: "PENDING" | "RUNNING" | "COMPLETED" | "FAILED";
   selected_models: string[];
   best_model_name: string | null;
-  metrics_summary: Record<string, { best_model: string; metrics: Record<string, number> }> | null;
+  metrics_summary: Record<string, ProductTrainingSummary> | null;
   error_message: string | null;
   started_at: string | null;
   completed_at: string | null;
@@ -45,6 +73,7 @@ export interface InventoryRecommendation {
   reorder_point: number;
   recommended_purchase_qty: number;
   urgency_status: UrgencyStatus;
+  demand_std_source: "model_residual" | "historical_fallback";
 }
 
 export interface FeatureContribution {

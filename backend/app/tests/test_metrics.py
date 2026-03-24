@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from app.ml.metrics import compute_all_metrics, mae, mape, rmse, smape
+from app.ml.metrics import compute_all_metrics, mae, mape, mase, rmse, seasonal_naive_scale, smape
 
 
 class TestMAE:
@@ -51,10 +51,49 @@ class TestSMAPE:
         assert 0 <= result <= 200
 
 
+class TestSeasonalNaiveScale:
+    def test_matches_hand_computed_mean_seasonal_difference(self):
+        # season=3: |y[3]-y[0]|, |y[4]-y[1]|, |y[5]-y[2]| = |4-1|,|2-5|,|9-2| = 3,3,7 -> mean 13/3
+        series = np.array([1.0, 5.0, 2.0, 4.0, 2.0, 9.0])
+        assert seasonal_naive_scale(series, season=3) == pytest.approx((3 + 3 + 7) / 3)
+
+    def test_none_when_series_shorter_than_season(self):
+        assert seasonal_naive_scale(np.array([1.0, 2.0]), season=7) is None
+
+    def test_none_when_perfectly_flat_series_gives_zero_scale(self):
+        # every seasonal difference is 0 -- nothing to scale against, not a
+        # literal 0.0 that would make every MASE divide-by-zero
+        assert seasonal_naive_scale(np.full(20, 5.0), season=7) is None
+
+
+class TestMASE:
+    def test_matches_mae_over_scale(self):
+        y_true = np.array([10.0, 20.0])
+        y_pred = np.array([12.0, 18.0])
+        assert mase(y_true, y_pred, scale=4.0) == pytest.approx(mae(y_true, y_pred) / 4.0)
+
+    def test_one_point_zero_means_exactly_as_good_as_the_naive_scale(self):
+        y_true = np.array([10.0])
+        y_pred = np.array([14.0])
+        assert mase(y_true, y_pred, scale=4.0) == pytest.approx(1.0)
+
+    def test_none_when_scale_is_none(self):
+        assert mase(np.array([1.0]), np.array([2.0]), scale=None) is None
+
+    def test_none_when_scale_is_zero_not_a_zero_division_error(self):
+        assert mase(np.array([1.0]), np.array([2.0]), scale=0.0) is None
+
+
 class TestComputeAllMetrics:
-    def test_returns_all_four_keys(self):
+    def test_returns_all_five_keys(self):
+        y_true = np.array([1.0, 2.0, 3.0])
+        y_pred = np.array([1.1, 1.9, 3.2])
+        result = compute_all_metrics(y_true, y_pred, mase_scale=0.5)
+        assert set(result.keys()) == {"mae", "rmse", "mape", "smape", "mase"}
+        assert all(isinstance(v, float) for v in result.values())
+
+    def test_mase_is_none_without_a_scale(self):
         y_true = np.array([1.0, 2.0, 3.0])
         y_pred = np.array([1.1, 1.9, 3.2])
         result = compute_all_metrics(y_true, y_pred)
-        assert set(result.keys()) == {"mae", "rmse", "mape", "smape"}
-        assert all(isinstance(v, float) for v in result.values())
+        assert result["mase"] is None

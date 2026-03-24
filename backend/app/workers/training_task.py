@@ -142,6 +142,15 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                     "best_model": best.model_name,
                     "metrics": best.mean_metrics,
                     "residual_std": residual_std,
+                    # every candidate model's mean metrics (incl. baselines,
+                    # which always run -- app.ml.bench.BASELINE_MODELS), not
+                    # just the winner's, so the frontend can render a full
+                    # leaderboard rather than only ever seeing one row.
+                    "leaderboard": [
+                        {"model_name": r.model_name, "metrics": r.mean_metrics, "folds": len(r.fold_metrics)}
+                        for r in results
+                        if r.fold_metrics
+                    ],
                 }
 
                 winner = get_model(best.model_name)

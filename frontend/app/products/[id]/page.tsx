@@ -7,6 +7,7 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/com
 import { Button } from "@/components/ui/button";
 import { UrgencyBadge } from "@/components/ui/badge";
 import { DemandTrendChart, type TrendPoint } from "@/components/charts/DemandTrendChart";
+import { ModelLeaderboard } from "@/components/tables/ModelLeaderboard";
 import { api, ApiError } from "@/lib/api";
 import type { InventoryRecommendation, Product, TrainingJob } from "@/lib/types";
 
@@ -161,6 +162,25 @@ export default function ProductDetailPage({ params }: { params: { id: string } }
               </CardContent>
             </Card>
           </div>
+
+          {job?.status === "COMPLETED" && job.metrics_summary?.[product.id] && (
+            <Card className="mt-6">
+              <CardHeader>
+                <CardTitle>Model leaderboard</CardTitle>
+                <CardDescription>
+                  Rolling-CV mean metrics per candidate model, including the always-on seasonal_naive/
+                  moving_average baselines. sigma_d source for the current recommendation:{" "}
+                  {job.metrics_summary[product.id].residual_std !== null ? "model residual" : "historical fallback"}.
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <ModelLeaderboard
+                  rows={job.metrics_summary[product.id].leaderboard}
+                  bestModel={job.metrics_summary[product.id].best_model}
+                />
+              </CardContent>
+            </Card>
+          )}
         </>
       ) : (
         <p className="text-sm text-muted-foreground">Loading…</p>

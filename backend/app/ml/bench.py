@@ -3,12 +3,19 @@
 Every model is scored on the same thing: total demand over the next
 `horizon` days from a forecast origin (app.ml.targets.add_horizon_target),
 not a same-day value. Tree/linear models predict that directly from a single
-row's origin-day features. Prophet and LSTM don't take a feature matrix at
-all -- they're fit on the raw daily history and asked to forecast `horizon`
+row's origin-day features. Prophet, LSTM, and the two baselines
+(seasonal_naive, moving_average) don't take a feature matrix at all --
+they're fit on the raw daily history and asked to forecast `horizon`
 individual days, which are then summed into one number so their score is on
 the same scale as everyone else's, even though the *shape* of what they're
 evaluated on (H day-level predictions summed, vs. one direct H-day
 prediction) necessarily differs by model family.
+
+BASELINE_MODELS always run alongside whatever candidate models a caller
+selects, whether or not they were asked for -- they're not optional
+comparison points. seasonal_naive is also what every model's MASE is scaled
+against (app.ml.metrics.seasonal_naive_scale), so it always needs to have
+actually run against the same folds, not just be available in the registry.
 
 Each (model, fold) pair trains in its own subprocess via ProcessPoolExecutor
 rather than in-process. Two independent reasons for that, not just one:
@@ -31,10 +38,12 @@ import numpy as np
 import pandas as pd
 
 from app.ml.cross_validation import rolling_splits
-from app.ml.metrics import compute_all_metrics
+from app.ml.metrics import compute_all_metrics, seasonal_naive_scale
 from app.ml.models.registry import get_model
 
-DAILY_HISTORY_MODELS = {"prophet", "pytorch_lstm"}
+DAILY_HISTORY_MODELS = {"prophet", "pytorch_lstm", "seasonal_naive", "moving_average"}
+BASELINE_MODELS = {"seasonal_naive", "moving_average"}
+MASE_SEASON = 7
 
 
 @dataclass
@@ -50,11 +59,21 @@ class ModelBenchResult:
     error: str | None = None
 
     @property
-    def mean_metrics(self) -> dict[str, float]:
+    def mean_metrics(self) -> dict[str, float | None]:
+        """Averages each metric across folds, independently -- MASE can be
+        None on a fold whose training window had no usable seasonal-naive
+        scale (see seasonal_naive_scale) even when every other metric that
+        fold produced is fine, so it's excluded from its own average rather
+        than poisoning it or the whole row.
+        """
         if not self.fold_metrics:
             return {}
         keys = self.fold_metrics[0].keys()
-        return {k: float(np.mean([m[k] for m in self.fold_metrics])) for k in keys}
+        result: dict[str, float | None] = {}
+        for k in keys:
+            values = [m[k] for m in self.fold_metrics if m.get(k) is not None]
+            result[k] = float(np.mean(values)) if values else None
+        return result
 
 
 def _train_and_evaluate_fold(
@@ -64,10 +83,20 @@ def _train_and_evaluate_fold(
     train_df: pd.DataFrame,
     test_df: pd.DataFrame,
     hyperparameters: dict,
+    horizon: int,
 ) -> dict:
     """Runs in a worker subprocess -- must be a module-level function to be picklable."""
     try:
         model = get_model(model_name, **hyperparameters)
+
+        # MASE's scale is a per-day figure (mean |y[t] - y[t-season]| on the
+        # training fold); every model here is scored on an H-day-cumulative
+        # total, so the scale is stretched by `horizon` to stay in the same
+        # units as the MAE it's dividing -- otherwise a horizon-cumulative
+        # error would be compared against a single day's typical error and
+        # every model would look far worse than it is.
+        daily_scale = seasonal_naive_scale(train_df["quantity_sold"].to_numpy(dtype=float), season=MASE_SEASON)
+        mase_scale = daily_scale * horizon if daily_scale is not None else None
 
         if model_name in DAILY_HISTORY_MODELS:
             # Fit on daily quantity_sold (their native mode), predict one
@@ -77,7 +106,7 @@ def _train_and_evaluate_fold(
             daily_preds = model.predict(test_df)
             pred_total = float(np.sum(daily_preds))
             true_total = float(test_df["quantity_sold"].sum())
-            metrics = compute_all_metrics(np.array([true_total]), np.array([pred_total]))
+            metrics = compute_all_metrics(np.array([true_total]), np.array([pred_total]), mase_scale=mase_scale)
             residuals = [pred_total - true_total]
         else:
             X_train, y_train = train_df[feature_columns], train_df[target_column]
@@ -85,7 +114,7 @@ def _train_and_evaluate_fold(
             model.fit(X_train, y_train)
             preds = np.asarray(model.predict(X_test), dtype=float)
             true_values = test_df[target_column].to_numpy(dtype=float)
-            metrics = compute_all_metrics(true_values, preds)
+            metrics = compute_all_metrics(true_values, preds, mase_scale=mase_scale)
             residuals = (preds - true_values).tolist()
 
         return {"ok": True, "metrics": metrics, "residuals": residuals}
@@ -108,8 +137,14 @@ def benchmark_models(
     the target itself, since Prophet/LSTM need the raw daily frame *and* the
     same fold boundaries as everyone else, and building it twice invites the
     two paths drifting apart.
+
+    `model_names` is unioned with BASELINE_MODELS regardless of what a
+    caller passed in -- seasonal_naive/moving_average always run, since
+    seasonal_naive is also the yardstick every model's MASE gets scaled
+    against, not just an optional extra comparison row.
     """
     hyperparameters = hyperparameters or {}
+    model_names = list(dict.fromkeys(list(model_names) + [m for m in BASELINE_MODELS if m not in model_names]))
     folds = rolling_splits(df, horizon=horizon, min_train_size=min_train_size)
     if not folds:
         raise ValueError(
@@ -133,6 +168,7 @@ def benchmark_models(
                 fold.train,
                 fold.test,
                 hyperparameters.get(name, {}),
+                horizon,
             ): (name, fold.fold_index)
             for name in model_names
             for fold in folds
