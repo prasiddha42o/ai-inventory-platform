@@ -1,6 +1,7 @@
 """Ad-hoc single-scenario prediction: "if price were $X and there's a promo on
 this date, what does the model actually predict?" -- real model inference,
-unlike /simulation's fast formula-based elasticity approximation.
+unlike /simulation's fast formula-based elasticity approximation (that one
+stays formula-based deliberately; see app.simulation.whatif).
 
 The override row is appended to real history and run through the exact same
 build_feature_matrix() pipeline everything else uses, so lag/rolling
@@ -8,6 +9,21 @@ features are computed from genuine trailing history rather than carried
 forward naively -- more accurate than the multi-day horizon forecast in
 training_task.py can afford to be, since here there's only ever one row to
 resolve, not N days serialized ahead.
+
+Deliberately does *not* reuse a training job's persisted artifact
+(app.ml.artifacts) even though one may exist for this product: a job's
+artifact is trained against the direct multi-horizon target (app.ml.targets
+-- cumulative demand over the next `horizon` days), while this endpoint
+predicts a single specific `forecast_date`'s same-day quantity_sold. Those
+are different quantities; predicting through the horizon-target artifact
+here would silently return a several-day sum labeled as one day's demand.
+It still goes through app.ml.artifacts.fit_artifact (fit fresh, same-day
+target, every request) rather than a bare ForecastModel.fit -- gets the
+same imputer/scaler this way, which matters here specifically because
+`target_row` (unlike `training_rows`) is never dropna'd: a product with too
+little history for a long lag feature (e.g. lag_90) would otherwise hand
+several tabular models a NaN and get a raised exception instead of a
+prediction.
 """
 import uuid
 
@@ -20,6 +36,7 @@ from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.features.pipeline import build_feature_matrix
 from app.features.time_features import FIXED_HOLIDAYS_MMDD
+from app.ml.artifacts import fit_artifact
 from app.ml.data_loading import NON_FEATURE_COLUMNS, load_sales_frame
 from app.ml.models.registry import MODEL_REGISTRY, get_model
 from app.models.product import Product
@@ -100,14 +117,22 @@ def predict(
     if training_rows.empty:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Not enough clean history to train against")
 
-    model = get_model(payload.model_name)
     if payload.model_name in OVERRIDE_AWARE_MODELS:
-        model.fit(training_rows[feature_columns], training_rows["quantity_sold"])
-        prediction = model.predict(target_row[feature_columns])[0]
+        # Same-day target (quantity_sold), *not* the horizon-cumulative one
+        # training jobs persist artifacts for -- see this module's docstring
+        # for why those can't be reused here.
+        artifact = fit_artifact(payload.model_name, training_rows, training_rows["quantity_sold"], feature_columns)
+        prediction = artifact.predict(target_row[feature_columns])[0]
     else:
-        # Prophet/LSTM: the overrides above are still computed (and returned in
+        # Prophet/LSTM: always refit fresh here rather than reusing a
+        # persisted artifact -- their prediction depends on the *current*
+        # full history's internal state (Prophet's fitted seasonality,
+        # LSTM's last hidden window), which a training-job artifact from
+        # however long ago no longer reflects once new sales rows exist.
+        # The overrides above are still computed (and returned in
         # features_used, for transparency) but neither model conditions on
         # them -- see OVERRIDE_AWARE_MODELS docstring in schemas/prediction.py.
+        model = get_model(payload.model_name)
         model.fit(training_rows, training_rows["quantity_sold"])
         prediction = model.predict(target_row)[0]
 

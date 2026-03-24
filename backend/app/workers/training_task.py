@@ -29,6 +29,12 @@ the chosen hyperparameters are persisted onto metrics_summary as
 `tuned_hyperparameters` for visibility. {} for a model with no search space
 defined there (e.g. linear_regression) -- the winner just keeps its
 defaults.
+
+The winner's production fit is done through app.ml.artifacts.fit_artifact
+rather than a bare ForecastModel.fit -- persists the fitted estimator plus
+its imputer/scaler and feature list as one artifact (save_artifact), so
+app.api.routes.predictions can reuse it instead of retraining from scratch
+on every ad-hoc prediction request.
 """
 from __future__ import annotations
 
@@ -46,9 +52,9 @@ from sqlalchemy import select
 from app.db.session import SessionLocal
 from app.features.future_frame import build_forecast_origin_row
 from app.features.pipeline import build_feature_matrix
+from app.ml.artifacts import fit_artifact, save_artifact
 from app.ml.bench import benchmark_models, pick_best_model
 from app.ml.data_loading import NON_FEATURE_COLUMNS, load_sales_frame
-from app.ml.models.registry import get_model
 from app.ml.targets import add_horizon_target, horizon_target_column
 from app.ml.tracking import log_job_summary, log_model_result
 from app.ml.tuning import innermost_fold, tune_hyperparameters
@@ -182,7 +188,6 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                     ],
                 }
 
-                winner = get_model(best.model_name, **tuned_params)
                 # per-day confidence bounds, filled in below by whichever
                 # branch runs; None means "no interval available" (persisted
                 # as NULL), not zero-width.
@@ -190,7 +195,9 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                 upper_per_day: list[float | None] = [None] * horizon
 
                 if best.model_name in ("prophet", "pytorch_lstm"):
-                    winner.fit(featured, featured["quantity_sold"])
+                    artifact = fit_artifact(
+                        best.model_name, featured, featured["quantity_sold"], feature_columns, tuned_params
+                    )
                     origin_row = featured.iloc[[-1]]
                     future_dates = pd.date_range(
                         start=origin_row["record_date"].iloc[0] + pd.Timedelta(days=1),
@@ -198,7 +205,7 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                         freq="D",
                     )
                     future_frame = pd.DataFrame({"record_date": future_dates})
-                    predicted_total = float(np.sum(winner.predict(future_frame)))
+                    predicted_total = float(np.sum(artifact.predict(future_frame)))
 
                     if best.model_name == "prophet":
                         # Prophet's own additive-model uncertainty intervals
@@ -207,7 +214,7 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                         # informative than forcing them onto the same flat
                         # split, since Prophet actually models day-to-day
                         # uncertainty and there's no reason to throw that away.
-                        intervals = winner.predict_with_intervals(future_frame)
+                        intervals = artifact.estimator.predict_with_intervals(future_frame)
                         lower_per_day = [max(0.0, float(v)) for v in intervals["yhat_lower"]]
                         upper_per_day = [max(0.0, float(v)) for v in intervals["yhat_upper"]]
                 else:
@@ -216,9 +223,13 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                     # featured, per add_horizon_target's trailing-NaN dropna
                     # above) -- pulling X and y from different-length frames
                     # would silently misalign them.
-                    winner.fit(target_frame[feature_columns], target_frame[target_col])
+                    artifact = fit_artifact(
+                        best.model_name, target_frame, target_frame[target_col], feature_columns, tuned_params
+                    )
                     origin_row = build_forecast_origin_row(featured, feature_columns)
-                    predicted_total = float(winner.predict(origin_row[feature_columns])[0])
+                    predicted_total = float(artifact.predict(origin_row)[0])
+
+                save_artifact(artifact, job.id, product.id)
 
                 if best.model_name != "prophet" and len(best.residuals) >= 2:
                     # Empirical prediction interval from this model's own CV
