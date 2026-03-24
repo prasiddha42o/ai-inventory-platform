@@ -13,6 +13,14 @@ That's a deliberate display-only simplification, not a claim that demand is
 flat day to day -- app.inventory only ever reads the total back out via
 sum()/mean() over these rows, so the even split doesn't distort the numbers
 that actually drive reordering, only the shape of the daily chart line.
+
+confidence_lower/upper are populated too: Prophet gets its own native,
+day-varying uncertainty interval (it's the one model here that actually
+estimates one); everyone else gets an empirical interval built from that
+model's own CV residuals (5th/95th percentile, converted from the
+horizon-cumulative residual scale down to a per-day figure the same way the
+point forecast is). Both are None when there's not enough residual history
+to compute one -- persisted as NULL, not a fabricated zero-width interval.
 """
 from __future__ import annotations
 
@@ -154,6 +162,12 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                 }
 
                 winner = get_model(best.model_name)
+                # per-day confidence bounds, filled in below by whichever
+                # branch runs; None means "no interval available" (persisted
+                # as NULL), not zero-width.
+                lower_per_day: list[float | None] = [None] * horizon
+                upper_per_day: list[float | None] = [None] * horizon
+
                 if best.model_name in ("prophet", "pytorch_lstm"):
                     winner.fit(featured, featured["quantity_sold"])
                     origin_row = featured.iloc[[-1]]
@@ -164,6 +178,17 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                     )
                     future_frame = pd.DataFrame({"record_date": future_dates})
                     predicted_total = float(np.sum(winner.predict(future_frame)))
+
+                    if best.model_name == "prophet":
+                        # Prophet's own additive-model uncertainty intervals
+                        # -- day-varying, unlike the flat per-day point
+                        # forecast below (see this module's docstring); more
+                        # informative than forcing them onto the same flat
+                        # split, since Prophet actually models day-to-day
+                        # uncertainty and there's no reason to throw that away.
+                        intervals = winner.predict_with_intervals(future_frame)
+                        lower_per_day = [max(0.0, float(v)) for v in intervals["yhat_lower"]]
+                        upper_per_day = [max(0.0, float(v)) for v in intervals["yhat_upper"]]
                 else:
                     # Fit on target_frame, not featured: target_frame's rows
                     # are the ones with a complete target (a strict prefix of
@@ -174,6 +199,20 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                     origin_row = build_forecast_origin_row(featured, feature_columns)
                     predicted_total = float(winner.predict(origin_row[feature_columns])[0])
 
+                if best.model_name != "prophet" and len(best.residuals) >= 2:
+                    # Empirical prediction interval from this model's own CV
+                    # residuals (predicted - actual, horizon-cumulative --
+                    # app.ml.bench). actual = predicted - residual, so the
+                    # 95th residual percentile (largest over-prediction)
+                    # gives the *lower* bound on actual, and vice versa.
+                    residuals_arr = np.array(best.residuals)
+                    lower_total = predicted_total - float(np.percentile(residuals_arr, 95))
+                    upper_total = predicted_total - float(np.percentile(residuals_arr, 5))
+                    lower_total, upper_total = min(lower_total, upper_total), max(lower_total, upper_total)
+                    lower_total = max(0.0, lower_total)
+                    lower_per_day = [lower_total / horizon] * horizon
+                    upper_per_day = [upper_total / horizon] * horizon
+
                 # ForecastResult is a per-day table; spread the single
                 # horizon total evenly across `horizon` days starting
                 # tomorrow. See this module's docstring for why that's an
@@ -182,12 +221,15 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                 origin_date = featured["record_date"].iloc[-1]
                 for day_offset in range(1, horizon + 1):
                     forecast_date = origin_date + pd.Timedelta(days=day_offset)
+                    idx = day_offset - 1
                     db.add(
                         ForecastResult(
                             job_id=job.id,
                             product_id=product.id,
                             forecast_date=forecast_date.date(),
                             predicted_quantity=round(per_day, 2),
+                            confidence_lower=round(lower_per_day[idx], 2) if lower_per_day[idx] is not None else None,
+                            confidence_upper=round(upper_per_day[idx], 2) if upper_per_day[idx] is not None else None,
                             model_used=best.model_name,
                         )
                     )

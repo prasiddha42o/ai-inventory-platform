@@ -41,7 +41,12 @@ function ForecastsInner() {
       .catch((err) => setExplanationError(err instanceof ApiError ? err.message : "No explanation available"));
   }, [productId]);
 
-  const trend: TrendPoint[] = forecasts.map((f) => ({ date: f.forecast_date, value: f.predicted_quantity }));
+  const trend: TrendPoint[] = forecasts.map((f) => ({
+    date: f.forecast_date,
+    value: f.predicted_quantity,
+    lower: f.confidence_lower,
+    upper: f.confidence_upper,
+  }));
 
   return (
     <AppShell>

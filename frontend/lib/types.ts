@@ -57,6 +57,8 @@ export interface ForecastResult {
   id: string;
   forecast_date: string;
   predicted_quantity: number;
+  confidence_lower: number | null;
+  confidence_upper: number | null;
   model_used: string;
 }
 
