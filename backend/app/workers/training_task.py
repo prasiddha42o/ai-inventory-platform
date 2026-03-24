@@ -21,6 +21,14 @@ model's own CV residuals (5th/95th percentile, converted from the
 horizon-cumulative residual scale down to a per-day figure the same way the
 point forecast is). Both are None when there's not enough residual history
 to compute one -- persisted as NULL, not a fabricated zero-width interval.
+
+After a winner is picked, app.ml.tuning runs a short Optuna search over
+*that model's own* hyperparameter space (scoped to one fold, not the full
+CV set -- see that module's docstring) before the final production fit, and
+the chosen hyperparameters are persisted onto metrics_summary as
+`tuned_hyperparameters` for visibility. {} for a model with no search space
+defined there (e.g. linear_regression) -- the winner just keeps its
+defaults.
 """
 from __future__ import annotations
 
@@ -43,6 +51,7 @@ from app.ml.data_loading import NON_FEATURE_COLUMNS, load_sales_frame
 from app.ml.models.registry import get_model
 from app.ml.targets import add_horizon_target, horizon_target_column
 from app.ml.tracking import log_job_summary, log_model_result
+from app.ml.tuning import innermost_fold, tune_hyperparameters
 from app.models.forecast_result import ForecastResult
 from app.models.product import Product
 from app.models.training_job import TrainingJob, TrainingJobStatus
@@ -146,10 +155,22 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                 if len(best.residuals) > 1:
                     residual_std = statistics.pstdev(best.residuals) / sqrt(horizon)
 
+                # Optuna search over the *winner's* own hyperparameter space,
+                # scoped to the single most recent CV fold rather than the
+                # full set bench.py already evaluated (see app.ml.tuning's
+                # module docstring for why). {} for a model outside
+                # app.ml.tuning.TUNABLE_MODELS -- no study is started, and
+                # the winner keeps its default hyperparameters unchanged.
+                tuned_params: dict = {}
+                fold = innermost_fold(target_frame, horizon=horizon, min_train_size=min_train_size)
+                if fold is not None:
+                    tuned_params = tune_hyperparameters(best.model_name, fold, feature_columns, target_col)
+
                 per_product_summaries[str(product.id)] = {
                     "best_model": best.model_name,
                     "metrics": best.mean_metrics,
                     "residual_std": residual_std,
+                    "tuned_hyperparameters": tuned_params,
                     # every candidate model's mean metrics (incl. baselines,
                     # which always run -- app.ml.bench.BASELINE_MODELS), not
                     # just the winner's, so the frontend can render a full
@@ -161,7 +182,7 @@ def run_training_job(self, job_id: str, horizon: int = 7, min_train_size: int = 
                     ],
                 }
 
-                winner = get_model(best.model_name)
+                winner = get_model(best.model_name, **tuned_params)
                 # per-day confidence bounds, filled in below by whichever
                 # branch runs; None means "no interval available" (persisted
                 # as NULL), not zero-width.
