@@ -13,11 +13,17 @@ from app.models.forecast_result import ForecastResult
 from app.models.product import Product
 from app.models.user import User
 from app.schemas.explanation import FeatureContributionOut, ForecastExplanationResponse
-from app.xai.shap_explainer import LINEAR_MODEL_NAMES, TREE_MODEL_NAMES, explain_prediction
+from app.xai.shap_explainer import (
+    LINEAR_MODEL_NAMES,
+    PROPHET_MODEL_NAME,
+    TREE_MODEL_NAMES,
+    explain_prediction,
+    explain_prophet_forecast,
+)
 
 router = APIRouter(prefix="/api/v1/explanations", tags=["explanations"])
 
-EXPLAINABLE_MODELS = TREE_MODEL_NAMES | LINEAR_MODEL_NAMES
+EXPLAINABLE_MODELS = TREE_MODEL_NAMES | LINEAR_MODEL_NAMES | {PROPHET_MODEL_NAME}
 
 
 @router.get("/{product_id}", response_model=ForecastExplanationResponse)
@@ -42,9 +48,10 @@ def explain_latest_forecast(
     if latest_forecast.model_used not in EXPLAINABLE_MODELS:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            f"'{latest_forecast.model_used}' doesn't support SHAP feature attribution here "
-            "(Prophet exposes its own trend/seasonality/regressor breakdown instead; "
-            "LSTM predictions aren't attributable to individual feature values the same way).",
+            f"'{latest_forecast.model_used}' doesn't support feature attribution here -- "
+            "LSTM predictions aren't attributable to individual feature values or named "
+            "components the way a tabular model's SHAP values or Prophet's own trend/"
+            "seasonality/regressor decomposition are.",
         )
 
     raw = load_sales_frame(db, product.id)
@@ -54,12 +61,21 @@ def explain_latest_forecast(
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Not enough clean history to explain a forecast")
 
     model = get_model(latest_forecast.model_used)
-    model.fit(featured[feature_columns], featured["quantity_sold"])
 
-    row = featured[feature_columns].iloc[[-1]]
-    background = featured[feature_columns].sample(min(30, len(featured)), random_state=42)
-
-    explanation = explain_prediction(model, row, background)
+    if latest_forecast.model_used == PROPHET_MODEL_NAME:
+        # Prophet fits on the raw daily frame (record_date + quantity_sold),
+        # same as training_task.py's production fit for it -- there's no
+        # engineered-feature/target mismatch here the way there is for
+        # tree/linear models, since Prophet was never routed through the
+        # direct multi-horizon target to begin with (app.ml.bench.
+        # DAILY_HISTORY_MODELS).
+        model.fit(featured, featured["quantity_sold"])
+        explanation = explain_prophet_forecast(model, latest_forecast.forecast_date)
+    else:
+        model.fit(featured[feature_columns], featured["quantity_sold"])
+        row = featured[feature_columns].iloc[[-1]]
+        background = featured[feature_columns].sample(min(30, len(featured)), random_state=42)
+        explanation = explain_prediction(model, row, background)
 
     return ForecastExplanationResponse(
         product_id=product.id,

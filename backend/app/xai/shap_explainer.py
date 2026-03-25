@@ -10,16 +10,21 @@ model's actual prediction for that row.
     ...
     Final Model Demand Prediction: 550 units
 
-Only tree-based (Random Forest, XGBoost) and linear models are supported
-directly -- SHAP's TreeExplainer/LinearExplainer are exact and cheap for
-those. Prophet already ships its own additive decomposition (trend +
-seasonality + regressors) via `.predict()`, which is the more natural
-explanation for that model rather than forcing it through SHAP's much
-slower model-agnostic KernelExplainer.
+Only tree-based (Random Forest, XGBoost) and linear models go through actual
+SHAP -- TreeExplainer/LinearExplainer are exact and cheap for those. Prophet
+gets its own explanation function (explain_prophet_forecast) built from its
+native additive decomposition (trend + seasonality + regressors) via
+`.predict()`, not SHAP at all: forcing Prophet through SHAP's model-agnostic
+KernelExplainer would be slow *and* approximate for a decomposition Prophet
+already computes exactly as part of every prediction. LSTM has neither path
+-- its forecast isn't attributable to individual feature values the way a
+tabular row or Prophet's named components are (see app.api.routes.
+explanations, which keeps returning its existing 400 for it, unchanged).
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import date
 
 import pandas as pd
 
@@ -27,6 +32,7 @@ from app.ml.models.base import ForecastModel
 
 TREE_MODEL_NAMES = {"random_forest", "xgboost"}
 LINEAR_MODEL_NAMES = {"linear_regression"}
+PROPHET_MODEL_NAME = "prophet"
 
 
 @dataclass
@@ -83,3 +89,46 @@ def explain_prediction(
     predicted_total = base + sum(c.contribution for c in contributions)
 
     return ForecastExplanation(baseline=base, contributions=contributions, predicted_total=predicted_total)
+
+
+def explain_prophet_forecast(model: ForecastModel, forecast_date: date) -> ForecastExplanation:
+    """Prophet's own additive decomposition, reshaped into the same
+    ForecastExplanation SHAP's tree/linear path returns: a baseline (the
+    trend component) plus a signed contribution per seasonal/regressor
+    term, summing to Prophet's own yhat for `forecast_date`.
+
+    Not SHAP, and not an approximation of one -- Prophet's forecast
+    literally *is* trend plus these named components added together
+    (its own `additive_terms` column is exactly their sum in the default,
+    non-multiplicative seasonality mode this app uses), so there's nothing
+    here for SHAP to estimate that Prophet hasn't already computed exactly.
+
+    `value` and `contribution` are the same number for each row: unlike a
+    tabular feature (a raw input value SHAP attributes some output share
+    to), a Prophet component *is* its own contribution in output units --
+    there's no separate "input value" to report alongside it.
+    """
+    if model.name != PROPHET_MODEL_NAME:
+        raise ValueError(f"explain_prophet_forecast only supports '{PROPHET_MODEL_NAME}', got '{model.name}'")
+    if not model.is_fitted:
+        raise ValueError("Model must be fit before it can be explained")
+
+    native = model.native_model
+    if native is None:
+        raise ValueError("Prophet model has no fitted native estimator")
+
+    future = pd.DataFrame({"ds": [pd.Timestamp(forecast_date)]})
+    forecast = native.predict(future).iloc[0]
+
+    baseline = float(forecast["trend"])
+    component_columns = [c for c in ("weekly", "yearly", "daily", "holidays") if c in forecast.index]
+    component_columns += [r for r in getattr(model, "_extra_regressors", []) if r in forecast.index]
+
+    contributions = [
+        FeatureContribution(feature=c, value=float(forecast[c]), contribution=float(forecast[c]))
+        for c in component_columns
+        if float(forecast[c]) != 0.0
+    ]
+    contributions.sort(key=lambda c: abs(c.contribution), reverse=True)
+
+    return ForecastExplanation(baseline=baseline, contributions=contributions, predicted_total=float(forecast["yhat"]))
