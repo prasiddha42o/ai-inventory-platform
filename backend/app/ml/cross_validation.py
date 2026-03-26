@@ -43,13 +43,22 @@ def rolling_splits(
 
     Why `gap` exists at all: with a same-day target, train=[start,cutoff)
     and test=[cutoff,cutoff+horizon) never overlap on target values, so no
-    gap was needed. A direct horizon target (app.ml.targets) changes that --
-    the day before `cutoff`'s target is sum(quantity_sold[cutoff :
-    cutoff+horizon)), i.e. it's built *from* the test window. Training on
-    that row would leak the test window's own values into the model as a
-    label. `gap` (default `horizon`) excludes every training row whose
-    target window reaches into or past `cutoff`: a row dated `t` is only
-    used for training if `t + horizon <= cutoff`.
+    gap was needed (gap=0 reduces to exactly that: train < cutoff, nothing
+    excluded beyond the natural boundary). A direct horizon target
+    (app.ml.targets) changes that -- row `t`'s target is sum(quantity_sold[
+    t+1 : t+1+horizon]), i.e. it reaches all the way to day `t+horizon`
+    *inclusive*. Training on a row where `t+horizon == cutoff` would still
+    leak: that row's label already bakes in the real value for `cutoff`,
+    the test window's own first day, even though the equality case looks
+    like a clean boundary. `gap` (default `horizon`) excludes every
+    training row whose target window reaches to or past `cutoff`: a row
+    dated `t` is only used for training if `t + gap < cutoff` (strict).
+
+    (An earlier version of this function used `t + gap <= cutoff`, a
+    one-day-too-permissive boundary that included exactly the training row
+    that leaks -- caught by app/tests/test_cross_validation.py asserting
+    the invariant directly against real dates rather than trusting the
+    inequality on paper.)
     """
     step = step or horizon
     gap = horizon if gap is None else gap
@@ -67,9 +76,9 @@ def rolling_splits(
         if test_end_date > end_date + pd.Timedelta(days=1):
             break
 
-        # a row dated `t` qualifies for training iff t + gap <= cutoff_date,
-        # i.e. t < cutoff_date - gap + 1 day, i.e. t < cutoff_date - (gap-1) days
-        train_cutoff_date = cutoff_date - pd.Timedelta(days=gap - 1)
+        # a row dated `t` qualifies for training iff t + gap < cutoff_date,
+        # i.e. t < cutoff_date - gap days.
+        train_cutoff_date = cutoff_date - pd.Timedelta(days=gap)
         train = df[dates < train_cutoff_date]
         test = df[(dates >= cutoff_date) & (dates < test_end_date)]
 

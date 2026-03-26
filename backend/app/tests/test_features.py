@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -6,6 +7,7 @@ from app.features.lag_features import add_lag_features
 from app.features.pipeline import build_feature_matrix
 from app.features.rolling_features import add_rolling_features
 from app.features.time_features import add_time_features
+from app.ml.data_loading import NON_FEATURE_COLUMNS
 
 
 @pytest.fixture
@@ -105,3 +107,41 @@ class TestFeaturePipeline:
     def test_output_preserves_row_count(self, sales_df):
         out = build_feature_matrix(sales_df)
         assert len(out) == len(sales_df)
+
+
+class TestNoSameDayLeakage:
+    """Every lag_1/lag_7/.../rolling_* feature is supposed to describe
+    *past* days only -- if one of them ever ends up computed from the
+    current row's own quantity_sold (an indexing slip in a shift/rolling
+    call, e.g.), a model trained on it would silently look far more
+    accurate than it can actually be in production, where today's own
+    demand is exactly what's unknown. This is the general form of the
+    train/serve skew app.ml.targets exists to fix at the target-column
+    level; this guards the feature-column side of the same failure mode.
+    """
+
+    def test_no_feature_correlates_with_same_day_target_above_threshold(self):
+        # a longer, noisy series -- a short/deterministic fixture risks a
+        # legitimate lagged feature coincidentally correlating near-1.0
+        # with the periodic same-day pattern, a false alarm this guard
+        # shouldn't be able to produce.
+        rng = np.random.default_rng(0)
+        n = 300
+        dates = pd.date_range("2026-01-01", periods=n, freq="D")
+        df = pd.DataFrame(
+            {
+                "record_date": dates,
+                "quantity_sold": rng.normal(50, 10, n).clip(min=0),
+                "unit_price": rng.normal(5, 0.5, n),
+                "is_promotion": rng.random(n) > 0.85,
+                "temperature_celsius": rng.normal(18, 6, n),
+                "weather_condition": rng.choice(["clear", "rain", "snow"], n),
+            }
+        )
+
+        featured = build_feature_matrix(df).dropna()
+        feature_columns = [c for c in featured.columns if c not in NON_FEATURE_COLUMNS]
+
+        correlations = featured[feature_columns].corrwith(featured["quantity_sold"]).abs()
+        offenders = correlations[correlations > 0.999]
+        assert offenders.empty, f"feature(s) leaking same-day target: {offenders.to_dict()}"
