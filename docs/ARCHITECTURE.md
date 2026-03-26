@@ -65,11 +65,16 @@ convention has to be followed consistently by every new route.
 
 ## Known limitations / deliberate simplifications
 
-- **Trained models aren't persisted.** The explanation endpoint retrains on demand,
-  which is fine for a reference implementation's data volumes but wouldn't scale to
-  large SKU catalogs. A model artifact store (MLflow's own registry, or S3 + joblib)
-  is the natural next step.
-- **Prophet/LSTM aren't SHAP-explainable** in this implementation — see above.
+- **A training job's winning model is persisted** as one artifact (fitted estimator +
+  imputer/scaler + feature list — `app.ml.artifacts`), pickled to local disk. The
+  explanation endpoint and the ad-hoc prediction endpoint still retrain on demand
+  rather than loading it, though, since both need a *different* target (same-day
+  quantity_sold) than the artifact was trained against (the direct multi-horizon
+  target — see `docs/ROADMAP.md`'s Known deviations section). Swapping local-disk
+  pickle for a real artifact store (MLflow's own registry, or S3 + joblib) is the
+  natural next step if this needs to scale past a single-process deployment.
+- **LSTM isn't SHAP-explainable** in this implementation. Prophet is, via its own
+  native trend/seasonality/regressor decomposition rather than SHAP — see above.
 - **The WebSocket progress channel polls the DB** rather than subscribing to a broker
   pubsub channel. Simple, and fast enough at these job durations; would need to change
   for sub-second progress granularity.
