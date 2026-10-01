@@ -55,6 +55,7 @@ def run_scenario(
             promo_active=payload.promo_active,
         ),
         service_level=payload.service_level,
+        review_period_days=payload.review_period_days,
     )
 
     return ScenarioResponse(**result.__dict__)

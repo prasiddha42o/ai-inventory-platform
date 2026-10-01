@@ -58,12 +58,19 @@ def simulate_scenario(
     on_order: float,
     scenario: ScenarioInputs,
     service_level: float = 0.95,
+    review_period_days: float = 7.0,
 ) -> ScenarioResult:
     demand_multiplier = 1.0 + (scenario.price_change_pct / 100.0) * scenario.price_elasticity
     if scenario.promo_active:
         demand_multiplier *= 1.0 + scenario.promo_uplift_pct / 100.0
 
-    adjusted_demand = max(0.0, baseline_avg_daily_demand * demand_multiplier)
+    # linear elasticity goes negative past a large enough price rise (+84% at
+    # the default -1.2); demand bottoms out at zero, and an unclamped
+    # multiplier would also make adjusted_std negative, which safety_stock
+    # rejects outright.
+    demand_multiplier = max(0.0, demand_multiplier)
+
+    adjusted_demand = baseline_avg_daily_demand * demand_multiplier
     adjusted_lead_time = max(0.0, base_lead_time_days + scenario.lead_time_delta_days)
     # demand variability scales with the level shift so safety stock doesn't
     # understate risk when the scenario pushes average demand up sharply
@@ -73,10 +80,12 @@ def simulate_scenario(
     ss = safety_stock(adjusted_std, adjusted_lead_time, z_score=z)
     rop = reorder_point(adjusted_demand, adjusted_lead_time, ss)
     roq = recommended_order_quantity(
-        target_stock=max_stock,
+        avg_daily_demand=adjusted_demand,
+        lead_time_days=adjusted_lead_time,
+        safety_stock_units=ss,
         current_stock=current_stock,
         on_order=on_order,
-        safety_stock_units=ss,
+        review_period_days=review_period_days,
     )
     dos = days_of_supply(current_stock, adjusted_demand)
     risk = classify_risk(
