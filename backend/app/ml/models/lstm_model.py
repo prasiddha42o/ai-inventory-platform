@@ -62,6 +62,23 @@ class LSTMModel(ForecastModel):
         self._std = 1.0
         self._last_window: np.ndarray | None = None
 
+    # _Net is defined inside a function (so torch stays a deferred import) and
+    # so can't be pickled by reference; store its weights and rebuild it.
+    def __getstate__(self) -> dict:
+        state = self.__dict__.copy()
+        if self._net is not None:
+            state["_net"] = {name: tensor.numpy() for name, tensor in self._net.state_dict().items()}
+        return state
+
+    def __setstate__(self, state: dict) -> None:
+        self.__dict__.update(state)
+        if self._net is not None:
+            import torch
+
+            weights = {name: torch.from_numpy(array.copy()) for name, array in self._net.items()}
+            self._net = _LSTMNet(self.hidden_size, self.num_layers).module
+            self._net.load_state_dict(weights)
+
     def _windows(self, series: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         xs, ys = [], []
         for i in range(self.sequence_length, len(series)):

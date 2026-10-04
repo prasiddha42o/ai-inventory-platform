@@ -1,5 +1,7 @@
 import asyncio
+import logging
 import uuid
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
 from sqlalchemy import select
@@ -15,6 +17,8 @@ from app.schemas.forecast import ForecastResultRead
 from app.schemas.training import TrainingJobCreate, TrainingJobProgress, TrainingJobRead
 
 router = APIRouter(prefix="/api/v1/training", tags=["training"])
+
+logger = logging.getLogger(__name__)
 
 TERMINAL_STATUSES = {TrainingJobStatus.COMPLETED, TrainingJobStatus.FAILED}
 POLL_INTERVAL_SECONDS = 1.5
@@ -39,7 +43,18 @@ def create_training_job(
     # in a given dev context (e.g. running just the API for frontend work)
     from app.workers.training_task import run_training_job
 
-    run_training_job.delay(str(job.id), horizon=payload.horizon, min_train_size=payload.min_train_size)
+    try:
+        run_training_job.delay(str(job.id), horizon=payload.horizon, min_train_size=payload.min_train_size)
+    except Exception as exc:  # whatever the broker transport raises
+        logger.exception("Could not enqueue training job %s", job.id)
+        # nothing will ever pick this job up, so don't leave it PENDING
+        job.status = TrainingJobStatus.FAILED
+        job.error_message = "Training queue is unavailable"
+        job.completed_at = datetime.now(timezone.utc)
+        db.commit()
+        raise HTTPException(
+            status.HTTP_503_SERVICE_UNAVAILABLE, "Training queue is unavailable -- try again shortly"
+        ) from exc
 
     return job
 

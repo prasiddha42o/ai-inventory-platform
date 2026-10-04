@@ -32,12 +32,13 @@ rather than in-process. Two independent reasons for that, not just one:
 from __future__ import annotations
 
 from concurrent.futures import ProcessPoolExecutor, as_completed
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 
 import numpy as np
 import pandas as pd
 
-from app.ml.cross_validation import rolling_splits
+from app.ml.cross_validation import Fold, rolling_splits
 from app.ml.metrics import compute_all_metrics, seasonal_naive_scale
 from app.ml.models.registry import get_model
 
@@ -158,30 +159,43 @@ def benchmark_models(
     # pooled workers across models. Without it, a worker that already loaded
     # xgboost's OpenMP runtime can get recycled for a pytorch_lstm task and
     # reproduce the exact same-process deadlock this pool exists to avoid.
-    with ProcessPoolExecutor(max_workers=max_workers, max_tasks_per_child=1) as executor:
-        future_to_key = {
-            executor.submit(
-                _train_and_evaluate_fold,
-                name,
-                feature_columns,
-                target_column,
-                fold.train,
-                fold.test,
-                hyperparameters.get(name, {}),
-                horizon,
-            ): (name, fold.fold_index)
-            for name in model_names
-            for fold in folds
-        }
+    def task_args(name: str, fold: Fold) -> tuple:
+        return (name, feature_columns, target_column, fold.train, fold.test, hyperparameters.get(name, {}), horizon)
 
-        for future in as_completed(future_to_key):
-            name, _fold_index = future_to_key[future]
-            outcome = future.result()
-            if outcome["ok"]:
-                results[name].fold_metrics.append(outcome["metrics"])
-                results[name].residuals.extend(outcome["residuals"])
-            else:
-                results[name].error = outcome["error"]
+    def record(name: str, outcome: dict) -> None:
+        if outcome["ok"]:
+            results[name].fold_metrics.append(outcome["metrics"])
+            results[name].residuals.extend(outcome["residuals"])
+        else:
+            results[name].error = outcome["error"]
+
+    # One child dying outright (segfault, OOM kill) breaks the whole pool and
+    # fails every task still queued in it, so those get retried one at a time
+    # in a pool of their own -- only the task that really crashes is lost.
+    broken: list[tuple[str, Fold]] = []
+    with ProcessPoolExecutor(max_workers=max_workers, max_tasks_per_child=1) as executor:
+        pending = {}
+        for name in model_names:
+            for fold in folds:
+                try:
+                    pending[executor.submit(_train_and_evaluate_fold, *task_args(name, fold))] = (name, fold)
+                except BrokenProcessPool:
+                    broken.append((name, fold))
+
+        for future in as_completed(pending):
+            name, fold = pending[future]
+            try:
+                record(name, future.result())
+            except BrokenProcessPool:
+                broken.append((name, fold))
+
+    for name, fold in broken:
+        with ProcessPoolExecutor(max_workers=1, max_tasks_per_child=1) as executor:
+            try:
+                outcome = executor.submit(_train_and_evaluate_fold, *task_args(name, fold)).result()
+            except BrokenProcessPool:
+                outcome = {"ok": False, "error": "training process crashed"}
+        record(name, outcome)
 
     return list(results.values())
 
