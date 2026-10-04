@@ -1,44 +1,46 @@
 """Short-lived in-memory holding area for an uploaded CSV between preview and commit.
 
-A CSV upload is a two-step flow: POST /preview parses the file and returns the
-auto-detected column mapping for the user to confirm/correct, then POST /commit
-actually writes rows. We hold the parsed DataFrame server-side, keyed by an
-opaque token, so the client only has to round-trip a small token instead of the
-whole file.
+POST /preview parses the file and returns an opaque token; POST /commit
+redeems it. A token only works for the user who uploaded the file.
 
-An in-memory dict is fine for a single-instance reference deployment; a real
-multi-worker deployment would back this with Redis (the platform already runs
-one for Celery/broker duties).
+In-memory is fine for a single API process; running several would need this in
+Redis, since preview and commit could land on different ones.
 """
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 
 import pandas as pd
 
 _TTL_SECONDS = 15 * 60
-_store: dict[str, tuple[float, pd.DataFrame]] = {}
+_MAX_PER_USER = 3  # abandoned previews shouldn't pile up in memory
+_store: dict[str, tuple[float, uuid.UUID, pd.DataFrame]] = {}
+_lock = threading.Lock()
 
 
-def put(df: pd.DataFrame) -> str:
+def put(user_id: uuid.UUID, df: pd.DataFrame) -> str:
     token = str(uuid.uuid4())
-    _store[token] = (time.time() + _TTL_SECONDS, df)
+    now = time.time()
+    with _lock:
+        for key in [k for k, (expires_at, _, _) in _store.items() if expires_at < now]:
+            del _store[key]
+        mine = [k for k, (_, owner, _) in _store.items() if owner == user_id]  # oldest first
+        for key in mine[: max(0, len(mine) - _MAX_PER_USER + 1)]:
+            del _store[key]
+        _store[token] = (now + _TTL_SECONDS, user_id, df)
     return token
 
 
-def get(token: str) -> pd.DataFrame | None:
-    entry = _store.get(token)
-    if entry is None:
+def get(user_id: uuid.UUID, token: str) -> pd.DataFrame | None:
+    with _lock:
+        entry = _store.get(token)
+    if entry is None or entry[1] != user_id or entry[0] < time.time():
         return None
-    expires_at, df = entry
-    if time.time() > expires_at:
+    return entry[2]
+
+
+def discard(token: str) -> None:
+    with _lock:
         _store.pop(token, None)
-        return None
-    return df
-
-
-def pop(token: str) -> pd.DataFrame | None:
-    df = get(token)
-    _store.pop(token, None)
-    return df

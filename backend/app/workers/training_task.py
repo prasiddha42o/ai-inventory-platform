@@ -29,9 +29,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
-from app.features.pipeline import build_feature_matrix
 from app.ml.bench import benchmark_models, pick_best_model
-from app.ml.data_loading import NON_FEATURE_COLUMNS, load_sales_frame
+from app.ml.data_loading import load_sales_frame, min_history_days, prepare_features
 from app.ml.production import run_isolated
 from app.ml.targets import add_horizon_target, horizon_target_column
 from app.ml.tracking import log_job_summary, log_model_result
@@ -94,19 +93,15 @@ def _forecast_product(
     db: Session, job: TrainingJob, product: Product, horizon: int, min_train_size: int, tracking: bool
 ) -> tuple[dict, list[ForecastResult]]:
     raw = load_sales_frame(db, product.id)
-    if len(raw) < min_train_size + horizon:
-        raise _SkipProduct(f"needs at least {min_train_size + horizon} days of sales, has {len(raw)}")
+    required = min_history_days(horizon, min_train_size)
+    if len(raw) < required:
+        raise _SkipProduct(f"needs at least {required} days of sales, has {len(raw)}")
 
     # Keeps every row with valid features, including the most recent one --
     # that row is the forecast origin and has no target yet. target_frame is
     # the shorter view used for training/CV: its trailing `horizon` rows lack
     # a complete future window and are dropped.
-    featured = build_feature_matrix(raw).dropna()
-    feature_columns = [c for c in featured.columns if c not in NON_FEATURE_COLUMNS]
-    if len(featured) < min_train_size + horizon:
-        raise _SkipProduct(
-            f"only {len(featured)} of {len(raw)} days have complete features, needs {min_train_size + horizon}"
-        )
+    featured, feature_columns = prepare_features(raw, min_rows=min_train_size + 2 * horizon)
 
     target_col = horizon_target_column(horizon)
     target_frame = add_horizon_target(featured, horizon).dropna(subset=[target_col])

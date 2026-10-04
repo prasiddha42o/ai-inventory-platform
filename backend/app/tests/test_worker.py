@@ -83,7 +83,7 @@ class TestCreateTrainingJob:
 class TestForecastProduct:
     def test_short_history_says_why(self, monkeypatch):
         monkeypatch.setattr(training_task, "load_sales_frame", lambda *_: pd.DataFrame(index=range(10)))
-        with pytest.raises(training_task._SkipProduct, match="needs at least 37 days of sales, has 10"):
+        with pytest.raises(training_task._SkipProduct, match="needs at least 51 days of sales, has 10"):
             training_task._forecast_product(None, None, SimpleNamespace(id=1), 7, 30, False)
 
 

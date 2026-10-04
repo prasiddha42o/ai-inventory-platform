@@ -34,7 +34,7 @@ def rolling_splits(
     `min_train_size + i*step` days after the series' first date, and trains
     on rows whose date is more than `gap` days before that. Cutting on
     dates rather than `iloc` used to be equivalent only because
-    app.ingestion.cleaning.reindex_daily_calendar wasn't reindexing gaps out
+    nothing (now app.ml.data_loading.fill_calendar) was reindexing gaps out
     of the calendar yet -- a missing day would silently shift every
     row-position-based cutoff by one, handing a fold a day it thought was
     `cutoff` but wasn't. Cutting on dates directly means a fold's boundary

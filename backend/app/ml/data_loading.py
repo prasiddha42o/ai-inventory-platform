@@ -11,7 +11,12 @@ import pandas as pd
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.features.lag_features import DEFAULT_LAGS
+from app.features.pipeline import build_feature_matrix
+from app.features.time_features import FIXED_HOLIDAYS_MMDD
 from app.models.sales_record import SalesRecord
+
+ALWAYS_ON_LAGS = (1, 7)
 
 NON_FEATURE_COLUMNS = {
     "record_date",
@@ -35,7 +40,7 @@ NON_FEATURE_COLUMNS = {
 def load_sales_frame(db: Session, product_id: uuid.UUID) -> pd.DataFrame:
     stmt = select(SalesRecord).where(SalesRecord.product_id == product_id).order_by(SalesRecord.record_date)
     records = db.scalars(stmt).all()
-    return pd.DataFrame(
+    frame = pd.DataFrame(
         [
             {
                 "record_date": r.record_date,
@@ -50,3 +55,60 @@ def load_sales_frame(db: Session, product_id: uuid.UUID) -> pd.DataFrame:
             for r in records
         ]
     )
+    return fill_calendar(frame)
+
+
+def fill_calendar(df: pd.DataFrame) -> pd.DataFrame:
+    """One row per calendar day between the first and last record.
+
+    Lags and rolling windows are positional, so a missing day would silently
+    shift every one of them. A day with no record counts as no sales and no
+    promotion; price and weather carry over from the day before.
+    """
+    if df.empty:
+        return df
+
+    df = df.assign(record_date=pd.to_datetime(df["record_date"])).set_index("record_date").sort_index()
+    calendar = pd.date_range(df.index[0], df.index[-1], freq="D", name="record_date")
+    missing = calendar.difference(df.index)
+    if len(missing):
+        df = df.reindex(calendar)
+        df.loc[missing, "quantity_sold"] = 0
+        df.loc[missing, "is_promotion"] = False
+        df.loc[missing, "discount_percentage"] = 0.0
+        df.loc[missing, "is_holiday"] = missing.strftime("%m-%d").isin(FIXED_HOLIDAYS_MMDD)
+        for column in ("unit_price", "weather_condition", "temperature_celsius"):
+            df[column] = df[column].ffill()
+        df = df.astype({"quantity_sold": int, "is_promotion": bool, "is_holiday": bool})
+    return df.reset_index()
+
+
+def min_history_days(horizon: int, min_train_size: int) -> int:
+    """Feature warm-up + the shortest CV fold + the tail with no complete target yet."""
+    return max(ALWAYS_ON_LAGS) + min_train_size + 2 * horizon
+
+
+def prepare_features(raw: pd.DataFrame, min_rows: int = 0) -> tuple[pd.DataFrame, list[str]]:
+    """Feature matrix with the warm-up rows removed, and its feature columns.
+
+    Every lag costs that many leading rows, so a long lag is only used once
+    there's three times as much history as it looks back over. And a covariate
+    this product doesn't have (say, no temperature recorded) is left out,
+    rather than its blanks disqualifying every row.
+    """
+    raw = raw.copy()
+    if "temperature_celsius" in raw:
+        temperature = pd.to_numeric(raw["temperature_celsius"])
+        if temperature.isna().all():
+            raw = raw.drop(columns="temperature_celsius")
+        else:
+            raw["temperature_celsius"] = temperature.ffill().bfill()
+
+    lags = tuple(
+        lag
+        for lag in DEFAULT_LAGS
+        if lag in ALWAYS_ON_LAGS or (lag * 3 <= len(raw) and len(raw) - lag >= min_rows)
+    )
+    featured = build_feature_matrix(raw, lags=lags)
+    columns = [c for c in featured.columns if c not in NON_FEATURE_COLUMNS]
+    return featured.dropna(subset=columns), columns

@@ -76,10 +76,10 @@ def predict(
     raw = raw.sort_values("record_date").reset_index(drop=True)
     last_row = raw.iloc[-1]
 
-    if payload.forecast_date <= last_row["record_date"]:
+    if pd.Timestamp(payload.forecast_date) <= last_row["record_date"]:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            f"forecast_date must be after the most recent sales record ({last_row['record_date']})",
+            f"forecast_date must be after the most recent sales record ({last_row['record_date']:%Y-%m-%d})",
         )
 
     last_temp = last_row["temperature_celsius"]

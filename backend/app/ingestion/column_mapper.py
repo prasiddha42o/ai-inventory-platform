@@ -6,6 +6,7 @@ column manually rather than guessing silently.
 """
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 
@@ -34,35 +35,73 @@ class ColumnMapping:
     needs_manual_review: bool
 
 
+def _normalise(name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", name.strip().lower()).strip("_")
+
+
 def _similarity(a: str, b: str) -> float:
-    return SequenceMatcher(None, a.strip().lower(), b.strip().lower()).ratio()
+    return SequenceMatcher(None, _normalise(a), _normalise(b)).ratio()
 
 
 def auto_map_columns(csv_headers: list[str]) -> list[ColumnMapping]:
-    """Best-effort mapping of each canonical field to one of the given CSV headers."""
-    mappings: list[ColumnMapping] = []
+    """Best-effort mapping of each canonical field to one of the given CSV headers.
 
-    for field, aliases in CANONICAL_FIELDS.items():
-        best_header: str | None = None
-        best_score = 0.0
+    Strongest matches are assigned first and each header is used at most once,
+    so one column can't silently feed two fields.
+    """
+    scored = sorted(
+        (
+            (max(_similarity(header, alias) for alias in aliases), field, header)
+            for field, aliases in CANONICAL_FIELDS.items()
+            for header in csv_headers
+        ),
+        key=lambda item: item[0],
+        reverse=True,
+    )
+    assigned: dict[str, tuple[str, float]] = {}
+    used: set[str] = set()
+    for score, field, header in scored:
+        if score > 0 and field not in assigned and header not in used:
+            assigned[field] = (header, score)
+            used.add(header)
 
-        for header in csv_headers:
-            score = max(_similarity(header, alias) for alias in aliases)
-            if score > best_score:
-                best_score = score
-                best_header = header
-
-        needs_review = best_score < CONFIDENCE_THRESHOLD
+    mappings = []
+    for field in CANONICAL_FIELDS:
+        header, score = assigned.get(field, (None, 0.0))
         mappings.append(
             ColumnMapping(
                 canonical_field=field,
-                source_column=best_header if best_score > 0 else None,
-                confidence=round(best_score, 3),
-                needs_manual_review=needs_review,
+                source_column=header,
+                confidence=round(score, 3),
+                needs_manual_review=score < CONFIDENCE_THRESHOLD,
             )
         )
-
     return mappings
+
+
+def resolve_mapping(csv_headers: list[str], manual: dict[str, str]) -> dict[str, str]:
+    """Canonical field -> CSV column: confident automatic matches, overridden by
+    `manual`. Raises ValueError if a choice is invalid or a required field is missing.
+    """
+    for field, header in manual.items():
+        if field not in CANONICAL_FIELDS:
+            raise ValueError(f"Unknown field '{field}'")
+        if header not in csv_headers:
+            raise ValueError(f"The file has no column '{header}'")
+    if len(set(manual.values())) != len(manual):
+        raise ValueError("A column can only be mapped to one field")
+
+    mapping = {
+        m.canonical_field: m.source_column
+        for m in auto_map_columns(csv_headers)
+        if not m.needs_manual_review and m.source_column not in manual.values()
+    }
+    mapping.update(manual)
+
+    missing = sorted(REQUIRED_FIELDS - mapping.keys())
+    if missing:
+        raise ValueError(f"Map required field(s) first: {', '.join(missing)}")
+    return mapping
 
 
 def unresolved_required_fields(mappings: list[ColumnMapping]) -> list[str]:
