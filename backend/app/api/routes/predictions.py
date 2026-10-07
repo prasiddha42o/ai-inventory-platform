@@ -3,53 +3,99 @@ this date, what does the model actually predict?" -- real model inference,
 unlike /simulation's fast formula-based elasticity approximation (that one
 stays formula-based deliberately; see app.simulation.whatif).
 
-The override row is appended to real history and run through the exact same
-build_feature_matrix() pipeline everything else uses, so lag/rolling
-features are computed from genuine trailing history rather than carried
-forward naively -- more accurate than the multi-day horizon forecast in
-training_task.py can afford to be, since here there's only ever one row to
-resolve, not N days serialized ahead.
+For a date k days past the last recorded sale, the model is trained with every
+demand feature looking back from k days before each row (build_feature_matrix's
+`lead`). That is what is really known when predicting k days out; next-day lags
+would make the model trust a "yesterday" that doesn't exist yet.
 
-Deliberately does *not* reuse a training job's persisted artifact
-(app.ml.artifacts) even though one may exist for this product: a job's
-artifact is trained against the direct multi-horizon target (app.ml.targets
--- cumulative demand over the next `horizon` days), while this endpoint
-predicts a single specific `forecast_date`'s same-day quantity_sold. Those
-are different quantities; predicting through the horizon-target artifact
-here would silently return a several-day sum labeled as one day's demand.
-It still goes through app.ml.artifacts.fit_artifact (fit fresh, same-day
-target, every request) rather than a bare ForecastModel.fit -- gets the
-same imputer/scaler this way, which matters here specifically because
-`target_row` (unlike `training_rows`) is never dropna'd: a product with too
-little history for a long lag feature (e.g. lag_90) would otherwise hand
-several tabular models a NaN and get a raised exception instead of a
-prediction.
+Fits fresh on each request rather than reusing a training job's artifact: that
+predicts a whole horizon's total, not one day.
 """
 import uuid
 
 import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.queries import get_owned_product
 from app.core.deps import get_current_user
 from app.db.session import get_db
-from app.features.pipeline import build_feature_matrix
 from app.features.time_features import FIXED_HOLIDAYS_MMDD
 from app.ml.artifacts import fit_artifact
-from app.ml.data_loading import NON_FEATURE_COLUMNS, load_sales_frame
-from app.ml.models.registry import MODEL_REGISTRY, get_model
-from app.models.product import Product
+from app.ml.data_loading import fill_calendar, load_sales_frame, prepare_features
 from app.models.user import User
-from app.schemas.prediction import OVERRIDE_AWARE_MODELS, PredictionRequest, PredictionResponse
+from app.schemas.prediction import PredictionRequest, PredictionResponse
 
 router = APIRouter(prefix="/api/v1/predictions", tags=["predictions"])
 
-MIN_HISTORY_ROWS = 30
+MIN_TRAINING_ROWS = 21
+MAX_DAYS_AHEAD = 90
 
 
 def _to_native(value):
     return value.item() if hasattr(value, "item") else value
+
+
+def scenario_row(payload: PredictionRequest, last: pd.Series) -> dict:
+    """The day to predict. Anything not overridden keeps its last known value,
+    except the holiday flag, which the calendar knows."""
+
+    def override(value, fallback):
+        return fallback if value is None else float(value)
+
+    promo = bool(last["is_promotion"]) if payload.promo_active is None else payload.promo_active
+    # switching the promotion off also drops the discount that came with it
+    last_discount = float(last["discount_percentage"]) if promo else 0.0
+    return {
+        "record_date": pd.Timestamp(payload.forecast_date),
+        "quantity_sold": 0,  # placeholder: never a feature of, or a target for, this row
+        "unit_price": override(payload.unit_price, float(last["unit_price"])),
+        "is_promotion": promo,
+        "discount_percentage": override(payload.discount_percentage, last_discount),
+        "is_holiday": (
+            payload.forecast_date.strftime("%m-%d") in FIXED_HOLIDAYS_MMDD
+            if payload.is_holiday is None
+            else payload.is_holiday
+        ),
+        "weather_condition": payload.weather_condition or last["weather_condition"],
+        "temperature_celsius": override(payload.temperature_celsius, last["temperature_celsius"]),
+    }
+
+
+def predict_day(raw: pd.DataFrame, payload: PredictionRequest) -> tuple[float, dict]:
+    """(predicted quantity, the features it was predicted from). Raises
+    ValueError when the request can't be answered from this history."""
+    if raw.empty:
+        raise ValueError("No sales history to predict from")
+    last = raw.iloc[-1]
+    lead = (pd.Timestamp(payload.forecast_date) - last["record_date"]).days
+    if lead < 1:
+        raise ValueError(f"forecast_date must be after the most recent sales record ({last['record_date']:%Y-%m-%d})")
+    if lead > MAX_DAYS_AHEAD:
+        raise ValueError(f"forecast_date can be at most {MAX_DAYS_AHEAD} days after {last['record_date']:%Y-%m-%d}")
+
+    history = raw
+    if raw["temperature_celsius"].isna().all():
+        # nothing to learn a temperature effect from, so an override is moot
+        history = raw.drop(columns="temperature_celsius").assign(temperature_celsius=float("nan"))
+        payload = payload.model_copy(update={"temperature_celsius": None})
+        last = history.iloc[-1]
+
+    target = pd.DataFrame([scenario_row(payload, last)])
+    extended = fill_calendar(pd.concat([history, target], ignore_index=True))
+    featured, columns = prepare_features(extended, min_rows=MIN_TRAINING_ROWS + lead, lead=lead)
+
+    # the days between the last sale and the target are placeholders, not history
+    training = featured[featured["record_date"] <= last["record_date"]]
+    if len(training) < MIN_TRAINING_ROWS:
+        raise ValueError(
+            f"Not enough sales history to predict {lead} day(s) ahead: "
+            f"{len(training)} usable days, need {MIN_TRAINING_ROWS}"
+        )
+
+    row = featured[columns].iloc[[-1]]
+    artifact = fit_artifact(payload.model_name, training, training["quantity_sold"], columns)
+    return float(artifact.predict(row)[0]), {c: _to_native(row.iloc[0][c]) for c in columns}
 
 
 @router.post("/{product_id}", response_model=PredictionResponse)
@@ -59,86 +105,14 @@ def predict(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> PredictionResponse:
-    product = db.scalar(select(Product).where(Product.id == product_id, Product.user_id == current_user.id))
-    if product is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Product not found")
-
-    if payload.model_name not in MODEL_REGISTRY:
-        available = ", ".join(sorted(MODEL_REGISTRY))
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, f"Unknown model '{payload.model_name}'. Available: {available}")
-
-    raw = load_sales_frame(db, product.id)
-    if len(raw) < MIN_HISTORY_ROWS:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"Need at least {MIN_HISTORY_ROWS} days of sales history to predict against, have {len(raw)}",
-        )
-    raw = raw.sort_values("record_date").reset_index(drop=True)
-    last_row = raw.iloc[-1]
-
-    if pd.Timestamp(payload.forecast_date) <= last_row["record_date"]:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"forecast_date must be after the most recent sales record ({last_row['record_date']:%Y-%m-%d})",
-        )
-
-    last_temp = last_row["temperature_celsius"]
-    override_row = {
-        "record_date": pd.Timestamp(payload.forecast_date),
-        "quantity_sold": 0,  # placeholder -- excluded from features, never used as a training target
-        "unit_price": float(payload.unit_price) if payload.unit_price is not None else float(last_row["unit_price"]),
-        "is_promotion": (
-            payload.promo_active if payload.promo_active is not None else bool(last_row["is_promotion"])
-        ),
-        "discount_percentage": (
-            float(payload.discount_percentage)
-            if payload.discount_percentage is not None
-            else float(last_row["discount_percentage"] or 0)
-        ),
-        "is_holiday": (
-            payload.is_holiday
-            if payload.is_holiday is not None
-            else payload.forecast_date.strftime("%m-%d") in FIXED_HOLIDAYS_MMDD
-        ),
-        "weather_condition": payload.weather_condition or last_row["weather_condition"],
-        "temperature_celsius": (
-            float(payload.temperature_celsius)
-            if payload.temperature_celsius is not None
-            else (float(last_temp) if pd.notna(last_temp) else 15.0)
-        ),
-    }
-
-    combined = pd.concat([raw, pd.DataFrame([override_row])], ignore_index=True)
-    engineered = build_feature_matrix(combined)
-    feature_columns = [c for c in engineered.columns if c not in NON_FEATURE_COLUMNS]
-
-    target_row = engineered.iloc[[-1]]
-    training_rows = engineered.iloc[:-1].dropna()
-    if training_rows.empty:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Not enough clean history to train against")
-
-    if payload.model_name in OVERRIDE_AWARE_MODELS:
-        # Same-day target (quantity_sold), *not* the horizon-cumulative one
-        # training jobs persist artifacts for -- see this module's docstring
-        # for why those can't be reused here.
-        artifact = fit_artifact(payload.model_name, training_rows, training_rows["quantity_sold"], feature_columns)
-        prediction = artifact.predict(target_row[feature_columns])[0]
-    else:
-        # Prophet/LSTM: always refit fresh here rather than reusing a
-        # persisted artifact -- their prediction depends on the *current*
-        # full history's internal state (Prophet's fitted seasonality,
-        # LSTM's last hidden window), which a training-job artifact from
-        # however long ago no longer reflects once new sales rows exist.
-        # The overrides above are still computed (and returned in
-        # features_used, for transparency) but neither model conditions on
-        # them -- see OVERRIDE_AWARE_MODELS docstring in schemas/prediction.py.
-        model = get_model(payload.model_name)
-        model.fit(training_rows, training_rows["quantity_sold"])
-        prediction = model.predict(target_row)[0]
-
+    product = get_owned_product(db, product_id, current_user)
+    try:
+        quantity, features = predict_day(load_sales_frame(db, product.id), payload)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, str(exc)) from exc
     return PredictionResponse(
         model_used=payload.model_name,
         forecast_date=payload.forecast_date,
-        predicted_quantity=round(float(prediction), 2),
-        features_used={col: _to_native(target_row.iloc[0][col]) for col in feature_columns},
+        predicted_quantity=round(quantity, 2),
+        features_used=features,
     )

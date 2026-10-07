@@ -1,7 +1,16 @@
 import numpy as np
 import pytest
 
-from app.ml.metrics import compute_all_metrics, mae, mape, mase, rmse, seasonal_naive_scale, smape
+from app.ml.metrics import (
+    compute_all_metrics,
+    mae,
+    mape,
+    mase,
+    rmse,
+    seasonal_naive_scale,
+    seasonal_naive_total_scale,
+    smape,
+)
 
 
 class TestMAE:
@@ -36,11 +45,11 @@ class TestMAPE:
         y_pred = np.array([110.0])
         assert mape(y_true, y_pred) == pytest.approx(10.0)
 
-    def test_handles_zero_true_value_without_exploding(self):
-        y_true = np.array([0.0])
-        y_pred = np.array([5.0])
-        result = mape(y_true, y_pred)
-        assert np.isfinite(result)
+    def test_zero_actuals_are_left_out(self):
+        assert mape(np.array([0.0, 10.0]), np.array([5.0, 11.0])) == pytest.approx(10.0)
+
+    def test_undefined_when_every_actual_is_zero(self):
+        assert mape(np.array([0.0]), np.array([5.0])) is None
 
 
 class TestSMAPE:
@@ -97,3 +106,16 @@ class TestComputeAllMetrics:
         y_pred = np.array([1.1, 1.9, 3.2])
         result = compute_all_metrics(y_true, y_pred)
         assert result["mase"] is None
+
+
+class TestSeasonalNaiveTotalScale:
+    def test_weekly_pattern_with_weekly_step(self):
+        # every week's total is 7 more than the last, and naive predicts last week's
+        series = np.repeat(np.arange(10.0), 7)
+        assert seasonal_naive_total_scale(series, horizon=7) == pytest.approx(7.0)
+
+    def test_horizon_not_a_multiple_of_the_season(self):
+        assert seasonal_naive_total_scale(np.arange(100) % 7 * 1.0, horizon=10) is None  # naive is exact
+
+    def test_too_short(self):
+        assert seasonal_naive_total_scale(np.ones(10), horizon=7) is None

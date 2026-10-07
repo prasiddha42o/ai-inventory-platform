@@ -5,9 +5,9 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.queries import get_owned_product
 from app.core.deps import get_current_user
 from app.db.session import get_db
-from app.models.product import Product
 from app.models.sales_record import SalesRecord
 from app.models.user import User
 from app.schemas.simulation import ScenarioRequest, ScenarioResponse
@@ -25,9 +25,7 @@ def run_scenario(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> ScenarioResponse:
-    product = db.scalar(select(Product).where(Product.id == product_id, Product.user_id == current_user.id))
-    if product is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Product not found")
+    product = get_owned_product(db, product_id, current_user)
 
     recent_quantities = db.scalars(
         select(SalesRecord.quantity_sold)

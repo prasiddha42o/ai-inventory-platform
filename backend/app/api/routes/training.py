@@ -7,10 +7,10 @@ from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisco
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.queries import get_owned_product, latest_forecast
 from app.core.deps import get_current_user
 from app.db.session import SessionLocal, get_db
 from app.models.forecast_result import ForecastResult
-from app.models.product import Product
 from app.models.training_job import TrainingJob, TrainingJobStatus
 from app.models.user import User
 from app.schemas.forecast import ForecastResultRead
@@ -91,26 +91,9 @@ def get_latest_forecast(
     current_user: User = Depends(get_current_user),
 ) -> list[ForecastResult]:
     """Forecast rows from the most recent completed training job for this product."""
-    product = db.scalar(select(Product).where(Product.id == product_id, Product.user_id == current_user.id))
-    if product is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Product not found")
+    product = get_owned_product(db, product_id, current_user)
 
-    latest_job_id = db.scalar(
-        select(ForecastResult.job_id)
-        .join(TrainingJob, TrainingJob.id == ForecastResult.job_id)
-        .where(ForecastResult.product_id == product.id, TrainingJob.status == TrainingJobStatus.COMPLETED)
-        .order_by(TrainingJob.completed_at.desc())
-        .limit(1)
-    )
-    if latest_job_id is None:
-        return []
-
-    stmt = (
-        select(ForecastResult)
-        .where(ForecastResult.product_id == product.id, ForecastResult.job_id == latest_job_id)
-        .order_by(ForecastResult.forecast_date)
-    )
-    return list(db.scalars(stmt))
+    return latest_forecast(db, product.id)
 
 
 @router.websocket("/jobs/{job_id}/ws")

@@ -1,10 +1,13 @@
+import re
 import uuid
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.queries import get_owned_product, latest_forecast
 from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.export.report_export import (
@@ -14,7 +17,6 @@ from app.export.report_export import (
     export_forecast_excel,
     export_summary_pdf,
 )
-from app.models.forecast_result import ForecastResult
 from app.models.inventory_recommendation import InventoryRecommendation
 from app.models.product import Product
 from app.models.user import User
@@ -22,18 +24,26 @@ from app.models.user import User
 router = APIRouter(prefix="/api/v1/export", tags=["export"])
 
 
+def _attachment(product: Product, suffix: str) -> dict[str, str]:
+    """SKUs are free text, but headers are latin-1 and a quote would end the
+    filename early: an ASCII-safe name, plus the real one for browsers that take it."""
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", product.sku).strip("_") or "product"
+    full = quote(f"{product.sku}_{suffix}", safe="")
+    return {"Content-Disposition": f"attachment; filename=\"{safe}_{suffix}\"; filename*=UTF-8''{full}"}
+
+
 def _get_export_data(db: Session, product_id: uuid.UUID, user: User) -> tuple[Product, list[ForecastRow], RecommendationSummary | None]:
-    product = db.scalar(select(Product).where(Product.id == product_id, Product.user_id == user.id))
-    if product is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Product not found")
+    product = get_owned_product(db, product_id, user)
 
     forecast_rows = [
-        ForecastRow(forecast_date=r.forecast_date, predicted_quantity=float(r.predicted_quantity), model_used=r.model_used)
-        for r in db.scalars(
-            select(ForecastResult)
-            .where(ForecastResult.product_id == product.id)
-            .order_by(ForecastResult.forecast_date)
+        ForecastRow(
+            forecast_date=r.forecast_date,
+            predicted_quantity=float(r.predicted_quantity),
+            model_used=r.model_used,
+            confidence_lower=float(r.confidence_lower) if r.confidence_lower is not None else None,
+            confidence_upper=float(r.confidence_upper) if r.confidence_upper is not None else None,
         )
+        for r in latest_forecast(db, product.id)
     ]
 
     latest_rec = db.scalar(
@@ -68,7 +78,7 @@ def export_csv(
     return Response(
         content=content,
         media_type="text/csv",
-        headers={"Content-Disposition": f'attachment; filename="{product.sku}_forecast.csv"'},
+        headers=_attachment(product, "forecast.csv"),
     )
 
 
@@ -81,7 +91,7 @@ def export_excel(
     return Response(
         content=content,
         media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-        headers={"Content-Disposition": f'attachment; filename="{product.sku}_report.xlsx"'},
+        headers=_attachment(product, "report.xlsx"),
     )
 
 
@@ -97,5 +107,5 @@ def export_pdf(
     return Response(
         content=content,
         media_type="application/pdf",
-        headers={"Content-Disposition": f'attachment; filename="{product.sku}_summary.pdf"'},
+        headers=_attachment(product, "summary.pdf"),
     )

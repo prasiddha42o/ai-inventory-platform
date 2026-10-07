@@ -17,6 +17,9 @@ from app.features.time_features import FIXED_HOLIDAYS_MMDD
 from app.models.sales_record import SalesRecord
 
 ALWAYS_ON_LAGS = (1, 7)
+# build_feature_matrix's `lead` for the direct horizon target, which starts the
+# day after the origin: the origin day's own demand is known
+HORIZON_LEAD = 0
 
 NON_FEATURE_COLUMNS = {
     "record_date",
@@ -84,11 +87,12 @@ def fill_calendar(df: pd.DataFrame) -> pd.DataFrame:
 
 
 def min_history_days(horizon: int, min_train_size: int) -> int:
-    """Feature warm-up + the shortest CV fold + the tail with no complete target yet."""
+    """Feature warm-up + the shortest training window + two CV folds, since one
+    fold's error says nothing about how much the error varies."""
     return max(ALWAYS_ON_LAGS) + min_train_size + 2 * horizon
 
 
-def prepare_features(raw: pd.DataFrame, min_rows: int = 0) -> tuple[pd.DataFrame, list[str]]:
+def prepare_features(raw: pd.DataFrame, min_rows: int = 0, lead: int = 1) -> tuple[pd.DataFrame, list[str]]:
     """Feature matrix with the warm-up rows removed, and its feature columns.
 
     Every lag costs that many leading rows, so a long lag is only used once
@@ -109,6 +113,6 @@ def prepare_features(raw: pd.DataFrame, min_rows: int = 0) -> tuple[pd.DataFrame
         for lag in DEFAULT_LAGS
         if lag in ALWAYS_ON_LAGS or (lag * 3 <= len(raw) and len(raw) - lag >= min_rows)
     )
-    featured = build_feature_matrix(raw, lags=lags)
+    featured = build_feature_matrix(raw, lags=lags, lead=lead)
     columns = [c for c in featured.columns if c not in NON_FEATURE_COLUMNS]
     return featured.dropna(subset=columns), columns

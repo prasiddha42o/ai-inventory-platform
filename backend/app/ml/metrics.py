@@ -12,14 +12,16 @@ def rmse(y_true: np.ndarray, y_pred: np.ndarray) -> float:
     return float(np.sqrt(np.mean((y_true - y_pred) ** 2)))
 
 
-def mape(y_true: np.ndarray, y_pred: np.ndarray, epsilon: float = 1e-6) -> float:
-    """Mean Absolute Percentage Error, as a 0-100 percentage.
-
-    Zero-demand days would otherwise blow this up to infinity, so the
-    denominator is floored at `epsilon`.
+def mape(y_true: np.ndarray, y_pred: np.ndarray) -> float | None:
+    """Mean Absolute Percentage Error, as a 0-100 percentage, over the points
+    with nonzero actuals -- a percentage of zero is undefined, and flooring the
+    denominator instead turns one idle period into an error of millions of
+    percent. None when every actual is zero.
     """
-    denom = np.clip(np.abs(y_true), a_min=epsilon, a_max=None)
-    return float(np.mean(np.abs((y_true - y_pred) / denom)) * 100)
+    nonzero = y_true != 0
+    if not nonzero.any():
+        return None
+    return float(np.mean(np.abs((y_true[nonzero] - y_pred[nonzero]) / y_true[nonzero])) * 100)
 
 
 def smape(y_true: np.ndarray, y_pred: np.ndarray, epsilon: float = 1e-6) -> float:
@@ -46,6 +48,27 @@ def seasonal_naive_scale(train_series: np.ndarray, season: int = 7) -> float | N
     errors = np.abs(train_series[season:] - train_series[:-season])
     if len(errors) == 0:
         return None
+    scale = float(np.mean(errors))
+    return scale if scale > 0 else None
+
+
+def seasonal_naive_total_scale(train_series: np.ndarray, horizon: int, season: int = 7) -> float | None:
+    """seasonal_naive_scale for models scored on a `horizon`-day total: the mean
+    absolute error, over every origin in the training data, of predicting the
+    next `horizon` days' total by repeating the last `season` days.
+
+    Multiplying the one-day scale by `horizon` is not equivalent: daily errors
+    largely cancel within a total, so that overstates the naive error and makes
+    every model look like it beats the baseline.
+    """
+    n = len(train_series)
+    if n < season + horizon:
+        return None
+    ahead = np.arange(horizon) % season
+    errors = [
+        abs(train_series[origin : origin + horizon].sum() - train_series[origin - season : origin][ahead].sum())
+        for origin in range(season, n - horizon + 1)
+    ]
     scale = float(np.mean(errors))
     return scale if scale > 0 else None
 

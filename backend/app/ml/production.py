@@ -22,7 +22,8 @@ import pandas as pd
 from app.features.future_frame import build_forecast_origin_row
 from app.ml.artifacts import fit_artifact, save_artifact
 from app.ml.bench import DAILY_HISTORY_MODELS
-from app.ml.tuning import innermost_fold, tune_hyperparameters
+from app.ml.targets import add_horizon_target
+from app.ml.tuning import recent_folds, tune_hyperparameters
 
 
 @dataclass
@@ -66,10 +67,10 @@ def fit_and_forecast(
     product_id: uuid.UUID,
 ) -> ProductionForecast:
     """Runs in the child process; call it through run_isolated."""
-    tuned: dict = {}
-    fold = innermost_fold(target_frame, horizon=horizon, min_train_size=min_train_size)
-    if fold is not None:
-        tuned = tune_hyperparameters(model_name, fold, feature_columns, target_column)
+    folds = recent_folds(
+        add_horizon_target(featured, horizon), horizon=horizon, min_train_size=min_train_size
+    )
+    tuned = tune_hyperparameters(model_name, folds, feature_columns, target_column)
 
     interval: tuple[list[float], list[float]] | None = None
 

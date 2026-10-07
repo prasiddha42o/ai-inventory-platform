@@ -80,7 +80,7 @@ function ForecastsInner() {
           <CardHeader>
             <CardTitle>Why this forecast?</CardTitle>
             <CardDescription>
-              {explanation ? `SHAP decomposition — ${explanation.model_used}` : "Explainable AI (SHAP)"}
+              {explanation ? `Drivers of the ${explanation.horizon_days}-day total — ${explanation.model_used}` : "Explainable AI (SHAP)"}
             </CardDescription>
           </CardHeader>
           <CardContent>

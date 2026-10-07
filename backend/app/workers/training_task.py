@@ -17,11 +17,9 @@ the fitted artifact: see app.ml.production.
 from __future__ import annotations
 
 import logging
-import statistics
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
-from math import sqrt
 
 import pandas as pd
 from sqlalchemy import select
@@ -29,8 +27,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.db.session import SessionLocal
-from app.ml.bench import benchmark_models, pick_best_model
-from app.ml.data_loading import load_sales_frame, min_history_days, prepare_features
+from app.ml.bench import benchmark_models, pick_best_model, residual_sigma
+from app.ml.data_loading import HORIZON_LEAD, load_sales_frame, min_history_days, prepare_features
 from app.ml.production import run_isolated
 from app.ml.targets import add_horizon_target, horizon_target_column
 from app.ml.tracking import log_job_summary, log_model_result
@@ -99,15 +97,16 @@ def _forecast_product(
 
     # Keeps every row with valid features, including the most recent one --
     # that row is the forecast origin and has no target yet. target_frame is
-    # the shorter view used for training/CV: its trailing `horizon` rows lack
-    # a complete future window and are dropped.
-    featured, feature_columns = prepare_features(raw, min_rows=min_train_size + 2 * horizon)
+    # the shorter view used for the final fit: its trailing `horizon` rows
+    # lack a complete future window and are dropped.
+    featured, feature_columns = prepare_features(raw, min_rows=min_train_size + 2 * horizon, lead=HORIZON_LEAD)
 
     target_col = horizon_target_column(horizon)
-    target_frame = add_horizon_target(featured, horizon).dropna(subset=[target_col])
+    with_target = add_horizon_target(featured, horizon)
+    target_frame = with_target.dropna(subset=[target_col])
 
     results = benchmark_models(
-        target_frame,
+        with_target,
         model_names=list(job.selected_models),
         feature_columns=feature_columns,
         target_column=target_col,
@@ -124,11 +123,7 @@ def _forecast_product(
             if result.fold_metrics:
                 _try(log_model_result, result.model_name, {}, result.mean_metrics)
 
-    # residuals are signed errors on the *horizon-cumulative* target; dividing
-    # by sqrt(horizon) converts that into a per-day sigma_d under an
-    # i.i.d.-daily-error assumption, since safety_stock applies its own
-    # sqrt(lead_time_days) scaling.
-    residual_std = statistics.pstdev(best.residuals) / sqrt(horizon) if len(best.residuals) > 1 else None
+    residual_std = residual_sigma(best.residuals, horizon)
 
     forecast = run_isolated(
         model_name=best.model_name,

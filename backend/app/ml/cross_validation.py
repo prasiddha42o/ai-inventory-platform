@@ -17,6 +17,10 @@ class Fold:
     train: pd.DataFrame
     test: pd.DataFrame
     fold_index: int
+    # everything known at the forecast origin (the day before `test` starts).
+    # `train` is the prefix of it whose direct horizon targets are also fully
+    # known by then; models that learn from daily demand can use all of it.
+    history: pd.DataFrame
 
 
 def rolling_splits(
@@ -83,7 +87,7 @@ def rolling_splits(
         test = df[(dates >= cutoff_date) & (dates < test_end_date)]
 
         if len(train) > 0:
-            folds.append(Fold(train=train, test=test, fold_index=fold_index))
+            folds.append(Fold(train=train, test=test, fold_index=fold_index, history=df[dates < cutoff_date]))
 
         day_offset += step
         fold_index += 1

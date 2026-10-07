@@ -17,7 +17,7 @@ export interface Product {
 export interface ModelMetrics {
   mae: number;
   rmse: number;
-  mape: number;
+  mape: number | null;
   smape: number;
   // null when the training fold had no usable seasonal-naive scale (too
   // little history, or a perfectly flat training window) -- see
@@ -87,6 +87,7 @@ export interface FeatureContribution {
 export interface ForecastExplanation {
   product_id: string;
   model_used: string;
+  horizon_days: number;
   baseline: number;
   predicted_total: number;
   contributions: FeatureContribution[];

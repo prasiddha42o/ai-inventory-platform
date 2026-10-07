@@ -3,7 +3,15 @@ import pandas as pd
 import pytest
 
 from app.features.pipeline import build_feature_matrix
-from app.ml.bench import BASELINE_MODELS, ModelBenchResult, benchmark_models
+from app.ml.bench import (
+    BASELINE_MODELS,
+    ModelBenchResult,
+    _train_and_evaluate_fold,
+    benchmark_models,
+    pick_best_model,
+    residual_sigma,
+)
+from app.ml.cross_validation import rolling_splits
 from app.ml.data_loading import NON_FEATURE_COLUMNS
 from app.ml.targets import add_horizon_target, horizon_target_column
 
@@ -14,7 +22,8 @@ class TestModelBenchResultMeanMetrics:
     def test_averages_each_metric_independently(self):
         result = ModelBenchResult(model_name="x")
         result.fold_metrics = [{"mae": 1.0, "rmse": 2.0}, {"mae": 3.0, "rmse": 4.0}]
-        assert result.mean_metrics == {"mae": 2.0, "rmse": 3.0}
+        assert result.mean_metrics["mae"] == 2.0
+        assert result.mean_metrics["rmse"] == pytest.approx(np.sqrt((2**2 + 4**2) / 2))  # pooled
 
     def test_none_values_are_excluded_from_their_own_average_not_the_whole_result(self):
         # a fold whose MASE couldn't be computed (no usable seasonal-naive
@@ -75,3 +84,57 @@ class TestBenchmarkModelsAlwaysIncludesBaselines:
         for result in results:
             assert result.fold_metrics, f"{result.model_name} produced no folds: {result.error}"
             assert "mase" in result.mean_metrics
+
+
+class TestFairComparison:
+    """Every model must be forecasting the same days and scored on the same total."""
+
+    @pytest.mark.parametrize("horizon", [7, 10, 30])
+    def test_seasonal_naive_is_perfect_on_a_perfectly_weekly_series(self, horizon):
+        # It used to be trained up to `horizon` days before the test window and
+        # scored on the window, i.e. on days it wasn't forecasting -- wrong
+        # for any horizon that isn't a whole number of weeks.
+        n = 150
+        df = pd.DataFrame(
+            {"record_date": pd.date_range("2026-01-01", periods=n), "quantity_sold": (np.arange(n) % 7) * 10.0}
+        )
+        for fold in rolling_splits(df, horizon=horizon, min_train_size=60):
+            outcome = _train_and_evaluate_fold("seasonal_naive", [], "unused", fold, {}, horizon)
+            assert outcome["residuals"] == [0.0]
+
+    def test_direct_model_is_scored_on_the_same_total(self):
+        n = 120
+        df = pd.DataFrame(
+            {"record_date": pd.date_range("2026-01-01", periods=n), "quantity_sold": np.arange(n, dtype=float)}
+        )
+        df["x"] = df["quantity_sold"]
+        df = add_horizon_target(df, 7)  # y = 7x + 28: exactly linear
+        folds = rolling_splits(df, horizon=7, min_train_size=40)
+        assert folds[-1].test["record_date"].max() >= df["record_date"].max() - pd.Timedelta(days=6)
+        for fold in folds:
+            outcome = _train_and_evaluate_fold("linear_regression", ["x"], "y_h7", fold, {}, 7)
+            assert outcome["residuals"][0] == pytest.approx(0, abs=1e-6)
+
+    def test_history_ends_the_day_before_the_test_window(self):
+        df = pd.DataFrame({"record_date": pd.date_range("2026-01-01", periods=80), "quantity_sold": 1.0})
+        for fold in rolling_splits(df, horizon=7, min_train_size=30):
+            gap = fold.test["record_date"].min() - fold.history["record_date"].max()
+            assert gap == pd.Timedelta(days=1)
+
+
+class TestPickBestModel:
+    def test_a_model_that_failed_some_folds_cannot_win(self):
+        flaky = ModelBenchResult("flaky", fold_metrics=[{"rmse": 1.0}])
+        solid = ModelBenchResult("solid", fold_metrics=[{"rmse": 5.0}, {"rmse": 5.0}])
+        assert pick_best_model([flaky, solid]).model_name == "solid"
+
+    def test_nothing_succeeded(self):
+        assert pick_best_model([ModelBenchResult("x")]) is None
+
+
+class TestResidualSigma:
+    def test_constant_bias_is_not_hidden(self):
+        assert residual_sigma([-70.0, -70.0, -70.0], horizon=49) == pytest.approx(10.0)
+
+    def test_too_few_residuals(self):
+        assert residual_sigma([5.0], horizon=7) is None

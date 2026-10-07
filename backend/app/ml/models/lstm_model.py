@@ -105,6 +105,7 @@ class LSTMModel(ForecastModel):
                 f"Need at least {self.sequence_length + 1} observations to train the LSTM, got {len(series)}"
             )
 
+        torch.manual_seed(42)  # same data, same forecast -- as every other model here
         self._net = _LSTMNet(self.hidden_size, self.num_layers).module
         optimizer = torch.optim.Adam(self._net.parameters(), lr=self.learning_rate)
         loss_fn = nn.MSELoss()

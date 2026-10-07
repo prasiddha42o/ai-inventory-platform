@@ -15,6 +15,7 @@ class ForecastExplanationResponse(BaseModel):
 
     product_id: uuid.UUID
     model_used: str
+    horizon_days: int  # baseline, contributions and predicted_total cover this many days
     baseline: float
     predicted_total: float
     contributions: list[FeatureContributionOut]

@@ -5,6 +5,7 @@ import csv
 import io
 from dataclasses import dataclass
 from datetime import date
+from xml.sax.saxutils import escape
 
 
 @dataclass
@@ -12,6 +13,8 @@ class ForecastRow:
     forecast_date: date
     predicted_quantity: float
     model_used: str
+    confidence_lower: float | None = None
+    confidence_upper: float | None = None
 
 
 @dataclass
@@ -28,9 +31,14 @@ class RecommendationSummary:
 def export_forecast_csv(rows: list[ForecastRow]) -> bytes:
     buffer = io.StringIO()
     writer = csv.writer(buffer)
-    writer.writerow(["forecast_date", "predicted_quantity", "model_used"])
+    writer.writerow(["forecast_date", "predicted_quantity", "confidence_lower", "confidence_upper", "model_used"])
     for row in rows:
-        writer.writerow([row.forecast_date.isoformat(), row.predicted_quantity, row.model_used])
+        writer.writerow(
+            [
+                row.forecast_date.isoformat(), row.predicted_quantity,
+                row.confidence_lower, row.confidence_upper, row.model_used,
+            ]
+        )
     return buffer.getvalue().encode("utf-8")
 
 
@@ -41,17 +49,26 @@ def export_forecast_excel(rows: list[ForecastRow], recommendation: Recommendatio
 
     forecast_sheet = wb.active
     forecast_sheet.title = "Forecast"
-    forecast_sheet.append(["Date", "Predicted Quantity", "Model"])
+    forecast_sheet.append(["Date", "Predicted Quantity", "Lower Bound", "Upper Bound", "Model"])
     for row in rows:
-        forecast_sheet.append([row.forecast_date.isoformat(), row.predicted_quantity, row.model_used])
+        forecast_sheet.append(
+            [
+                row.forecast_date.isoformat(), row.predicted_quantity,
+                row.confidence_lower, row.confidence_upper, row.model_used,
+            ]
+        )
     for column_cells in forecast_sheet.columns:
         forecast_sheet.column_dimensions[column_cells[0].column_letter].width = 20
 
     if recommendation is not None:
         rec_sheet = wb.create_sheet("Recommendation")
         rec_sheet.append(["Field", "Value"])
-        rec_sheet.append(["Product", recommendation.product_name])
-        rec_sheet.append(["SKU", recommendation.sku])
+        rec_sheet.append(["Product", None])
+        rec_sheet.append(["SKU", None])
+        # free text: forced to string so a name like "=1+1" isn't run as a formula
+        for cell, text in (("B2", recommendation.product_name), ("B3", recommendation.sku)):
+            rec_sheet[cell] = text
+            rec_sheet[cell].data_type = "s"
         rec_sheet.append(["Current Stock", recommendation.current_stock])
         rec_sheet.append(["Safety Stock", recommendation.safety_stock])
         rec_sheet.append(["Reorder Point", recommendation.reorder_point])
@@ -76,7 +93,7 @@ def export_summary_pdf(recommendation: RecommendationSummary, rows: list[Forecas
     doc = SimpleDocTemplate(buffer, pagesize=letter)
     styles = getSampleStyleSheet()
     story = [
-        Paragraph(f"Inventory Forecast Summary — {recommendation.product_name} ({recommendation.sku})", styles["Title"]),
+        Paragraph(f"Inventory Forecast Summary — {escape(recommendation.product_name)} ({escape(recommendation.sku)})", styles["Title"]),
         Spacer(1, 0.2 * inch),
         Paragraph(f"Urgency: <b>{recommendation.urgency_status}</b>", styles["Normal"]),
         Spacer(1, 0.15 * inch),

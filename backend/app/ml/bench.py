@@ -1,21 +1,14 @@
 """Benchmarks candidate models against rolling CV folds and picks a winner.
 
-Every model is scored on the same thing: total demand over the next
-`horizon` days from a forecast origin (app.ml.targets.add_horizon_target),
-not a same-day value. Tree/linear models predict that directly from a single
-row's origin-day features. Prophet, LSTM, and the two baselines
-(seasonal_naive, moving_average) don't take a feature matrix at all --
-they're fit on the raw daily history and asked to forecast `horizon`
-individual days, which are then summed into one number so their score is on
-the same scale as everyone else's, even though the *shape* of what they're
-evaluated on (H day-level predictions summed, vs. one direct H-day
-prediction) necessarily differs by model family.
+Every model answers the same question at each fold's forecast origin: what is
+total demand over the next `horizon` days? Tree/linear models predict that
+total directly from the origin day's features, trained on rows whose own
+totals were already known at the origin. Prophet, LSTM and the two baselines
+are fit on all daily demand up to the origin and forecast each day, which is
+then summed. All are scored against the same actual total.
 
 BASELINE_MODELS always run alongside whatever candidate models a caller
-selects, whether or not they were asked for -- they're not optional
-comparison points. seasonal_naive is also what every model's MASE is scaled
-against (app.ml.metrics.seasonal_naive_scale), so it always needs to have
-actually run against the same folds, not just be available in the registry.
+selects: a candidate that can't beat them isn't earning its complexity.
 
 Each (model, fold) pair trains in its own subprocess via ProcessPoolExecutor
 rather than in-process. Two independent reasons for that, not just one:
@@ -39,7 +32,7 @@ import numpy as np
 import pandas as pd
 
 from app.ml.cross_validation import Fold, rolling_splits
-from app.ml.metrics import compute_all_metrics, seasonal_naive_scale
+from app.ml.metrics import compute_all_metrics, seasonal_naive_total_scale
 from app.ml.models.registry import get_model
 
 DAILY_HISTORY_MODELS = {"prophet", "pytorch_lstm", "seasonal_naive", "moving_average"}
@@ -61,11 +54,10 @@ class ModelBenchResult:
 
     @property
     def mean_metrics(self) -> dict[str, float | None]:
-        """Averages each metric across folds, independently -- MASE can be
-        None on a fold whose training window had no usable seasonal-naive
-        scale (see seasonal_naive_scale) even when every other metric that
-        fold produced is fine, so it's excluded from its own average rather
-        than poisoning it or the whole row.
+        """Each metric across folds, independently: a metric that is None on
+        one fold (MASE or MAPE can be) is left out of its own average only.
+        RMSE is pooled (root of the mean square) -- with one total per fold, a
+        plain mean of per-fold RMSEs would just be the MAE again.
         """
         if not self.fold_metrics:
             return {}
@@ -73,52 +65,46 @@ class ModelBenchResult:
         result: dict[str, float | None] = {}
         for k in keys:
             values = [m[k] for m in self.fold_metrics if m.get(k) is not None]
-            result[k] = float(np.mean(values)) if values else None
+            if not values:
+                result[k] = None
+            elif k == "rmse":
+                result[k] = float(np.sqrt(np.mean(np.square(values))))
+            else:
+                result[k] = float(np.mean(values))
         return result
+
+
+def predict_fold_total(
+    model_name: str, fold: Fold, feature_columns: list[str], target_column: str, hyperparameters: dict
+) -> float:
+    """Fits on what was known at the fold's origin and predicts its test window's total."""
+    model = get_model(model_name, **hyperparameters)
+    if model_name in DAILY_HISTORY_MODELS:
+        model.fit(fold.history, fold.history["quantity_sold"])
+        return float(np.sum(model.predict(fold.test)))
+    model.fit(fold.train[feature_columns], fold.train[target_column])
+    return float(model.predict(fold.history[feature_columns].iloc[[-1]])[0])
 
 
 def _train_and_evaluate_fold(
     model_name: str,
     feature_columns: list[str],
     target_column: str,
-    train_df: pd.DataFrame,
-    test_df: pd.DataFrame,
+    fold: Fold,
     hyperparameters: dict,
     horizon: int,
 ) -> dict:
     """Runs in a worker subprocess -- must be a module-level function to be picklable."""
     try:
-        model = get_model(model_name, **hyperparameters)
-
-        # MASE's scale is a per-day figure (mean |y[t] - y[t-season]| on the
-        # training fold); every model here is scored on an H-day-cumulative
-        # total, so the scale is stretched by `horizon` to stay in the same
-        # units as the MAE it's dividing -- otherwise a horizon-cumulative
-        # error would be compared against a single day's typical error and
-        # every model would look far worse than it is.
-        daily_scale = seasonal_naive_scale(train_df["quantity_sold"].to_numpy(dtype=float), season=MASE_SEASON)
-        mase_scale = daily_scale * horizon if daily_scale is not None else None
-
-        if model_name in DAILY_HISTORY_MODELS:
-            # Fit on daily quantity_sold (their native mode), predict one
-            # value per test-block day, then sum into a single H-day total
-            # so it's comparable to the direct-target models' one prediction.
-            model.fit(train_df, train_df["quantity_sold"])
-            daily_preds = model.predict(test_df)
-            pred_total = float(np.sum(daily_preds))
-            true_total = float(test_df["quantity_sold"].sum())
-            metrics = compute_all_metrics(np.array([true_total]), np.array([pred_total]), mase_scale=mase_scale)
-            residuals = [pred_total - true_total]
-        else:
-            X_train, y_train = train_df[feature_columns], train_df[target_column]
-            X_test = test_df[feature_columns]
-            model.fit(X_train, y_train)
-            preds = np.asarray(model.predict(X_test), dtype=float)
-            true_values = test_df[target_column].to_numpy(dtype=float)
-            metrics = compute_all_metrics(true_values, preds, mase_scale=mase_scale)
-            residuals = (preds - true_values).tolist()
-
-        return {"ok": True, "metrics": metrics, "residuals": residuals}
+        predicted = predict_fold_total(model_name, fold, feature_columns, target_column, hyperparameters)
+        if not np.isfinite(predicted):
+            raise ValueError("model produced a non-finite prediction")
+        actual = float(fold.test["quantity_sold"].sum())
+        scale = seasonal_naive_total_scale(
+            fold.history["quantity_sold"].to_numpy(dtype=float), horizon, season=MASE_SEASON
+        )
+        metrics = compute_all_metrics(np.array([actual]), np.array([predicted]), mase_scale=scale)
+        return {"ok": True, "metrics": metrics, "residuals": [predicted - actual]}
     except Exception as exc:  # surfaced to the caller as a per-fold failure, not a crash
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
 
@@ -133,19 +119,14 @@ def benchmark_models(
     hyperparameters: dict[str, dict] | None = None,
     max_workers: int = 4,
 ) -> list[ModelBenchResult]:
-    """`df` must already carry `target_column` (see app.ml.targets) and have
-    had its trailing NaN-target rows dropped -- this function doesn't build
-    the target itself, since Prophet/LSTM need the raw daily frame *and* the
-    same fold boundaries as everyone else, and building it twice invites the
-    two paths drifting apart.
+    """`df` must carry `target_column` (app.ml.targets). Its trailing rows, which
+    have no complete target yet, should be left in: folds never train on them,
+    but their actual demand is what the latest folds are scored against.
 
-    `model_names` is unioned with BASELINE_MODELS regardless of what a
-    caller passed in -- seasonal_naive/moving_average always run, since
-    seasonal_naive is also the yardstick every model's MASE gets scaled
-    against, not just an optional extra comparison row.
+    BASELINE_MODELS run regardless of `model_names`.
     """
     hyperparameters = hyperparameters or {}
-    model_names = list(dict.fromkeys(list(model_names) + [m for m in BASELINE_MODELS if m not in model_names]))
+    model_names = list(dict.fromkeys(list(model_names) + [m for m in sorted(BASELINE_MODELS) if m not in model_names]))
     folds = rolling_splits(df, horizon=horizon, min_train_size=min_train_size)
     if not folds:
         raise ValueError(
@@ -160,7 +141,7 @@ def benchmark_models(
     # xgboost's OpenMP runtime can get recycled for a pytorch_lstm task and
     # reproduce the exact same-process deadlock this pool exists to avoid.
     def task_args(name: str, fold: Fold) -> tuple:
-        return (name, feature_columns, target_column, fold.train, fold.test, hyperparameters.get(name, {}), horizon)
+        return (name, feature_columns, target_column, fold, hyperparameters.get(name, {}), horizon)
 
     def record(name: str, outcome: dict) -> None:
         if outcome["ok"]:
@@ -201,8 +182,22 @@ def benchmark_models(
 
 
 def pick_best_model(results: list[ModelBenchResult], metric: str = "rmse") -> ModelBenchResult | None:
-    """Lowest mean error wins; models that produced zero successful folds are excluded."""
-    candidates = [r for r in results if r.fold_metrics]
-    if not candidates:
+    """Lowest error wins, among the models that completed the most folds -- one
+    that only survived a few isn't comparable with those that ran them all."""
+    most_folds = max((len(r.fold_metrics) for r in results), default=0)
+    if most_folds == 0:
         return None
-    return min(candidates, key=lambda r: r.mean_metrics[metric])
+    return min((r for r in results if len(r.fold_metrics) == most_folds), key=lambda r: r.mean_metrics[metric])
+
+
+def residual_sigma(residuals: list[float], horizon: int) -> float | None:
+    """Per-day forecast-error sigma for safety stock, from horizon-total residuals.
+
+    Root mean square rather than standard deviation: subtracting the mean would
+    hide a consistent bias, and a model that always under-forecasts by 30 units
+    needs buffer stock for exactly that. Dividing by sqrt(horizon) assumes
+    independent daily errors; safety_stock applies its own sqrt(lead time).
+    """
+    if len(residuals) < 2:
+        return None
+    return float(np.sqrt(np.mean(np.square(residuals))) / np.sqrt(horizon))

@@ -53,13 +53,17 @@ def explain_prediction(
     model: ForecastModel,
     row: pd.DataFrame,
     background: pd.DataFrame,
+    display: pd.DataFrame | None = None,
 ) -> ForecastExplanation:
-    """Explains a single-row prediction. `row` and `background` must share columns."""
+    """Explains a single-row prediction. `row` and `background` must share
+    columns and be in the model's own (scaled) input space; `display` is the
+    same row in original units, for the reported feature values."""
     if not model.is_fitted:
         raise ValueError("Model must be fit before it can be explained")
 
     import shap
 
+    display = row if display is None else display
     native = model.native_model
     if native is None:
         raise ValueError(f"'{model.name}' has no explainable native estimator (e.g. Prophet/LSTM)")
@@ -81,7 +85,7 @@ def explain_prediction(
     base = float(base_value[0]) if hasattr(base_value, "__len__") else float(base_value)
 
     contributions = [
-        FeatureContribution(feature=col, value=float(row.iloc[0][col]), contribution=float(values[i]))
+        FeatureContribution(feature=col, value=float(display.iloc[0][col]), contribution=float(values[i]))
         for i, col in enumerate(row.columns)
     ]
     contributions.sort(key=lambda c: abs(c.contribution), reverse=True)
@@ -91,22 +95,16 @@ def explain_prediction(
     return ForecastExplanation(baseline=base, contributions=contributions, predicted_total=predicted_total)
 
 
-def explain_prophet_forecast(model: ForecastModel, forecast_date: date) -> ForecastExplanation:
-    """Prophet's own additive decomposition, reshaped into the same
-    ForecastExplanation SHAP's tree/linear path returns: a baseline (the
-    trend component) plus a signed contribution per seasonal/regressor
-    term, summing to Prophet's own yhat for `forecast_date`.
+def explain_prophet_forecast(model: ForecastModel, dates: list[date]) -> ForecastExplanation:
+    """Prophet's own additive decomposition, summed over `dates`: the trend as
+    the baseline plus a signed contribution per seasonal/regressor term,
+    adding up to Prophet's yhat.
 
-    Not SHAP, and not an approximation of one -- Prophet's forecast
-    literally *is* trend plus these named components added together
-    (its own `additive_terms` column is exactly their sum in the default,
-    non-multiplicative seasonality mode this app uses), so there's nothing
-    here for SHAP to estimate that Prophet hasn't already computed exactly.
+    Not SHAP and not an approximation -- Prophet's forecast literally is these
+    components added together (in the default additive mode used here).
 
-    `value` and `contribution` are the same number for each row: unlike a
-    tabular feature (a raw input value SHAP attributes some output share
-    to), a Prophet component *is* its own contribution in output units --
-    there's no separate "input value" to report alongside it.
+    `value` and `contribution` are the same number: a Prophet component has no
+    separate input value.
     """
     if model.name != PROPHET_MODEL_NAME:
         raise ValueError(f"explain_prophet_forecast only supports '{PROPHET_MODEL_NAME}', got '{model.name}'")
@@ -117,18 +115,20 @@ def explain_prophet_forecast(model: ForecastModel, forecast_date: date) -> Forec
     if native is None:
         raise ValueError("Prophet model has no fitted native estimator")
 
-    future = pd.DataFrame({"ds": [pd.Timestamp(forecast_date)]})
-    forecast = native.predict(future).iloc[0]
+    forecast = native.predict(pd.DataFrame({"ds": pd.to_datetime(list(dates))}))
 
-    baseline = float(forecast["trend"])
-    component_columns = [c for c in ("weekly", "yearly", "daily", "holidays") if c in forecast.index]
-    component_columns += [r for r in getattr(model, "_extra_regressors", []) if r in forecast.index]
-
+    names = [c for c in ("weekly", "yearly", "daily", "holidays") if c in forecast]
+    names += [r for r in getattr(model, "_extra_regressors", []) if r in forecast]
+    totals = {name: float(forecast[name].sum()) for name in names}
     contributions = [
-        FeatureContribution(feature=c, value=float(forecast[c]), contribution=float(forecast[c]))
-        for c in component_columns
-        if float(forecast[c]) != 0.0
+        FeatureContribution(feature=name, value=total, contribution=total)
+        for name, total in totals.items()
+        if total != 0.0
     ]
     contributions.sort(key=lambda c: abs(c.contribution), reverse=True)
 
-    return ForecastExplanation(baseline=baseline, contributions=contributions, predicted_total=float(forecast["yhat"]))
+    return ForecastExplanation(
+        baseline=float(forecast["trend"].sum()),
+        contributions=contributions,
+        predicted_total=float(forecast["yhat"].sum()),
+    )

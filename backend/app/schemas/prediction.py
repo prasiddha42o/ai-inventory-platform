@@ -1,15 +1,14 @@
 from datetime import date
 from decimal import Decimal
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
-# Models that actually respect the business-driver overrides below. Prophet
-# only conditions on the date (plus whatever extra_regressors it was
-# constructed with, none by default here) and the LSTM is purely
-# autoregressive on its own target history -- neither reads price/promo/
-# weather features at predict time, so letting a user "override" them for
-# those two would silently do nothing. Kept out of the picker rather than
-# accepted-and-ignored.
+from app.features.business_features import WEATHER_CODES
+
+# Models that respect the business-driver overrides below. Prophet only
+# conditions on the date and the LSTM and baselines only on past demand, so an
+# override would silently do nothing for them.
 OVERRIDE_AWARE_MODELS = {"linear_regression", "random_forest", "xgboost"}
 
 
@@ -18,14 +17,14 @@ class PredictionRequest(BaseModel):
     # not pydantic's internal model_* namespace (same fix as schemas/forecast.py)
     model_config = ConfigDict(protected_namespaces=())
 
-    model_name: str = "xgboost"
+    model_name: Literal[*sorted(OVERRIDE_AWARE_MODELS)] = "xgboost"
     forecast_date: date
-    unit_price: Decimal | None = None
+    unit_price: Decimal | None = Field(default=None, ge=0, le=99_999_999)
     promo_active: bool | None = None
-    discount_percentage: Decimal | None = None
+    discount_percentage: Decimal | None = Field(default=None, ge=0, le=100)
     is_holiday: bool | None = None
-    weather_condition: str | None = None
-    temperature_celsius: Decimal | None = None
+    weather_condition: Literal[*WEATHER_CODES] | None = None
+    temperature_celsius: Decimal | None = Field(default=None, ge=-90, le=70)
 
 
 class PredictionResponse(BaseModel):

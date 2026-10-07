@@ -1,16 +1,15 @@
 import uuid
 
+import pandas as pd
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.queries import forecast_rows, get_owned_product, latest_job
 from app.core.deps import get_current_user
 from app.db.session import get_db
-from app.features.pipeline import build_feature_matrix
-from app.ml.data_loading import NON_FEATURE_COLUMNS, load_sales_frame
-from app.ml.models.registry import get_model
-from app.models.forecast_result import ForecastResult
-from app.models.product import Product
+from app.ml.artifacts import fit_artifact, load_artifact
+from app.ml.data_loading import HORIZON_LEAD, load_sales_frame, prepare_features
+from app.ml.targets import add_horizon_target, horizon_target_column
 from app.models.user import User
 from app.schemas.explanation import FeatureContributionOut, ForecastExplanationResponse
 from app.xai.shap_explainer import (
@@ -32,54 +31,57 @@ def explain_latest_forecast(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> ForecastExplanationResponse:
-    product = db.scalar(select(Product).where(Product.id == product_id, Product.user_id == current_user.id))
-    if product is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Product not found")
-
-    latest_forecast = db.scalar(
-        select(ForecastResult)
-        .where(ForecastResult.product_id == product.id)
-        .order_by(ForecastResult.forecast_date.desc())
-        .limit(1)
-    )
-    if latest_forecast is None:
+    """Explains the forecast currently shown for this product: its whole-horizon
+    total, from the model that produced it, at the day it was made."""
+    product = get_owned_product(db, product_id, current_user)
+    job = latest_job(db, product.id)
+    if job is None:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "No forecast available yet -- run a training job first")
+    forecast = forecast_rows(db, product.id, job.id)
+    model_name, horizon = forecast[0].model_used, len(forecast)
 
-    if latest_forecast.model_used not in EXPLAINABLE_MODELS:
+    if model_name not in EXPLAINABLE_MODELS:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            f"'{latest_forecast.model_used}' doesn't support feature attribution here -- "
-            "LSTM predictions aren't attributable to individual feature values or named "
-            "components the way a tabular model's SHAP values or Prophet's own trend/"
-            "seasonality/regressor decomposition are.",
+            f"The current forecast came from '{model_name}', which works from past demand alone and "
+            "has no business drivers to attribute it to.",
         )
 
+    origin = pd.Timestamp(forecast[0].forecast_date) - pd.Timedelta(days=1)
     raw = load_sales_frame(db, product.id)
-    featured = build_feature_matrix(raw).dropna()
-    feature_columns = [c for c in featured.columns if c not in NON_FEATURE_COLUMNS]
+    raw = raw[raw["record_date"] <= origin] if not raw.empty else raw
+    featured, columns = prepare_features(raw, lead=HORIZON_LEAD) if not raw.empty else (raw, [])
     if featured.empty:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Not enough clean history to explain a forecast")
 
-    model = get_model(latest_forecast.model_used)
+    artifact = load_artifact(job.id, product.id)
+    tuned = ((job.metrics_summary or {}).get(str(product.id)) or {}).get("tuned_hyperparameters") or {}
 
-    if latest_forecast.model_used == PROPHET_MODEL_NAME:
-        # Prophet fits on the raw daily frame (record_date + quantity_sold),
-        # same as training_task.py's production fit for it -- there's no
-        # engineered-feature/target mismatch here the way there is for
-        # tree/linear models, since Prophet was never routed through the
-        # direct multi-horizon target to begin with (app.ml.bench.
-        # DAILY_HISTORY_MODELS).
-        model.fit(featured, featured["quantity_sold"])
-        explanation = explain_prophet_forecast(model, latest_forecast.forecast_date)
+    if model_name == PROPHET_MODEL_NAME:
+        if artifact is None:
+            artifact = fit_artifact(model_name, featured, featured["quantity_sold"], columns, tuned)
+        explanation = explain_prophet_forecast(artifact.estimator, [f.forecast_date for f in forecast])
     else:
-        model.fit(featured[feature_columns], featured["quantity_sold"])
-        row = featured[feature_columns].iloc[[-1]]
-        background = featured[feature_columns].sample(min(30, len(featured)), random_state=42)
-        explanation = explain_prediction(model, row, background)
+        # No stored model (trained on another machine, say), or it used features
+        # that edited history no longer supports: refit it the way training did.
+        if artifact is None or not set(artifact.feature_columns) <= set(columns):
+            target = horizon_target_column(horizon)
+            frame = add_horizon_target(featured, horizon).dropna(subset=[target])
+            if frame.empty:
+                raise HTTPException(status.HTTP_400_BAD_REQUEST, "Not enough clean history to explain a forecast")
+            artifact = fit_artifact(model_name, frame, frame[target], columns, tuned)
+
+        features = featured[artifact.feature_columns].astype(float)
+        row = features.iloc[[-1]]
+        background = features.sample(min(30, len(features)), random_state=42)
+        explanation = explain_prediction(
+            artifact.estimator, artifact.transform(row), artifact.transform(background), display=row
+        )
 
     return ForecastExplanationResponse(
         product_id=product.id,
-        model_used=latest_forecast.model_used,
+        model_used=model_name,
+        horizon_days=horizon,
         baseline=round(explanation.baseline, 2),
         predicted_total=round(explanation.predicted_total, 2),
         contributions=[

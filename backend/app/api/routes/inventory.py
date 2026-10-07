@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.api.queries import forecast_rows, get_owned_product, latest_job
 from app.core.deps import get_current_user
 from app.db.session import get_db
 from app.inventory import (
@@ -15,40 +16,13 @@ from app.inventory import (
     safety_stock,
     z_score_for_service_level,
 )
-from app.models.forecast_result import ForecastResult
 from app.models.inventory_recommendation import InventoryRecommendation
 from app.models.product import Product
-from app.models.training_job import TrainingJob, TrainingJobStatus
+from app.models.training_job import TrainingJob
 from app.models.user import User
 from app.schemas.inventory import GenerateRecommendationRequest, InventoryRecommendationRead
 
 router = APIRouter(prefix="/api/v1/inventory", tags=["inventory"])
-
-
-def _get_owned_product(db: Session, product_id: uuid.UUID, user: User) -> Product:
-    product = db.scalar(select(Product).where(Product.id == product_id, Product.user_id == user.id))
-    if product is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Product not found")
-    return product
-
-
-def _latest_completed_job(db: Session, product: Product) -> TrainingJob | None:
-    return db.scalar(
-        select(TrainingJob)
-        .join(ForecastResult, ForecastResult.job_id == TrainingJob.id)
-        .where(ForecastResult.product_id == product.id, TrainingJob.status == TrainingJobStatus.COMPLETED)
-        .order_by(TrainingJob.completed_at.desc())
-        .limit(1)
-    )
-
-
-def _forecast_quantities(db: Session, product: Product, job: TrainingJob) -> list[float]:
-    rows = db.scalars(
-        select(ForecastResult.predicted_quantity)
-        .where(ForecastResult.product_id == product.id, ForecastResult.job_id == job.id)
-        .order_by(ForecastResult.forecast_date)
-    ).all()
-    return [float(q) for q in rows]
 
 
 def _demand_std(db: Session, product: Product, job: TrainingJob) -> tuple[float, str]:
@@ -85,20 +59,15 @@ def generate_recommendation(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> InventoryRecommendation:
-    product = _get_owned_product(db, product_id, current_user)
+    product = get_owned_product(db, product_id, current_user)
 
-    job = _latest_completed_job(db, product)
+    job = latest_job(db, product.id)
     if job is None:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
             "No completed forecast available for this product yet -- run a training job first",
         )
-    forecasted = _forecast_quantities(db, product, job)
-    if not forecasted:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            "No completed forecast available for this product yet -- run a training job first",
-        )
+    forecasted = [float(r.predicted_quantity) for r in forecast_rows(db, product.id, job.id)]
 
     avg_daily_demand = statistics.fmean(forecasted)
     demand_std, demand_std_source = _demand_std(db, product, job)
@@ -145,13 +114,16 @@ def list_recommendations(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[InventoryRecommendation]:
-    stmt = (
+    """Each product's current recommendation, newest first. Earlier ones stay in
+    the table as history but would otherwise count a product several times over."""
+    current = db.scalars(
         select(InventoryRecommendation)
         .join(Product, Product.id == InventoryRecommendation.product_id)
         .where(Product.user_id == current_user.id)
-        .order_by(InventoryRecommendation.generated_at.desc())
+        .distinct(InventoryRecommendation.product_id)
+        .order_by(InventoryRecommendation.product_id, InventoryRecommendation.generated_at.desc())
     )
-    return list(db.scalars(stmt))
+    return sorted(current, key=lambda r: r.generated_at, reverse=True)
 
 
 @router.get("/recommendations/{product_id}", response_model=InventoryRecommendationRead)
@@ -160,7 +132,7 @@ def get_latest_recommendation(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> InventoryRecommendation:
-    product = _get_owned_product(db, product_id, current_user)
+    product = get_owned_product(db, product_id, current_user)
     stmt = (
         select(InventoryRecommendation)
         .where(InventoryRecommendation.product_id == product.id)

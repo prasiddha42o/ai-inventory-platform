@@ -2,16 +2,9 @@
 run inference again, saved as one bundle instead of being refit from scratch
 on every request.
 
-Before this, app.api.routes.predictions retrained a fresh model, in-process,
-on every single ad-hoc prediction call. Correct, but wasteful -- and it fed
-the row being predicted on straight into the model without ever imputing it
-(only the *training* rows were dropna'd; app.api.routes.predictions' target
-row never was), which several tabular models raise on outright for a
-product whose history is too short to fill a long lag feature (e.g.
-lag_90). A persisted SimpleImputer/StandardScaler, fit once alongside the
-estimator, fixes both: no per-request refit, and a target row missing a
-feature training data always had gets imputed instead of crashing the
-request.
+The worker saves one per (job, product); app.api.routes.explanations loads it
+to explain the forecast with the model that actually made it. Missing features
+are imputed with the training medians.
 
 Only tabular models (not in app.ml.bench.DAILY_HISTORY_MODELS) get an
 imputer/scaler -- Prophet/LSTM/the two baselines take the raw daily frame
@@ -25,6 +18,7 @@ one.
 """
 from __future__ import annotations
 
+import logging
 import pickle
 import uuid
 from dataclasses import dataclass
@@ -37,6 +31,8 @@ from sklearn.preprocessing import StandardScaler
 
 from app.ml.models.base import ForecastModel
 
+logger = logging.getLogger(__name__)
+
 ARTIFACT_DIR = Path(__file__).resolve().parents[2] / "model_artifacts"
 
 
@@ -48,7 +44,7 @@ class ModelArtifact:
     scaler: StandardScaler | None
     feature_columns: list[str]
 
-    def _transform(self, X: pd.DataFrame) -> pd.DataFrame:
+    def transform(self, X: pd.DataFrame) -> pd.DataFrame:
         if self.imputer is None:
             return X
         values = self.imputer.transform(X[self.feature_columns])
@@ -57,7 +53,7 @@ class ModelArtifact:
         return pd.DataFrame(values, columns=self.feature_columns, index=X.index)
 
     def predict(self, X: pd.DataFrame) -> np.ndarray:
-        return self.estimator.predict(self._transform(X))
+        return self.estimator.predict(self.transform(X))
 
 
 def fit_artifact(
@@ -112,5 +108,9 @@ def load_artifact(job_id: uuid.UUID, product_id: uuid.UUID) -> ModelArtifact | N
     path = _artifact_path(job_id, product_id)
     if not path.exists():
         return None
-    with open(path, "rb") as f:
-        return pickle.load(f)
+    try:
+        with open(path, "rb") as f:
+            return pickle.load(f)
+    except Exception:  # e.g. written by a different library version
+        logger.warning("Could not load model artifact %s", path, exc_info=True)
+        return None
