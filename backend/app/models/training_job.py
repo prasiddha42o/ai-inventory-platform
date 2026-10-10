@@ -1,6 +1,6 @@
 import uuid
 
-from sqlalchemy import DateTime, ForeignKey, String, Text
+from sqlalchemy import DateTime, ForeignKey, Index, String, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -18,6 +18,7 @@ class TrainingJob(Base):
     """One async benchmarking run across the selected candidate models for a workspace."""
 
     __tablename__ = "training_jobs"
+    __table_args__ = (Index("ix_training_jobs_user_created", "user_id", "created_at"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     user_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"))
@@ -28,6 +29,7 @@ class TrainingJob(Base):
     metrics_summary: Mapped[dict | None] = mapped_column(JSONB)
     error_message: Mapped[str | None] = mapped_column(Text)
 
+    created_at: Mapped[DateTime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     started_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[DateTime | None] = mapped_column(DateTime(timezone=True))
 

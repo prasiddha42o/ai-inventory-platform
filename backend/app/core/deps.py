@@ -1,6 +1,4 @@
 """Shared FastAPI dependencies: DB session + current authenticated user."""
-import uuid
-
 from fastapi import Depends, HTTPException, status
 from fastapi.security import OAuth2PasswordBearer
 from sqlalchemy.orm import Session
@@ -26,7 +24,7 @@ def get_current_user(
     if user_id is None:
         raise credentials_error
 
-    user = db.get(User, uuid.UUID(user_id))
+    user = db.get(User, user_id)
     if user is None:
         raise credentials_error
     return user

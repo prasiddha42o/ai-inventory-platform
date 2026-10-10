@@ -253,11 +253,7 @@ def seed(email: str, days: int, reset: bool) -> None:
         start_date = end_date - timedelta(days=days)
 
         for spec in PRODUCTS:
-            product = db.scalar(select(Product).where(Product.sku == spec.sku))
-
-            if product is not None and product.user_id != user.id:
-                print(f"skip {spec.sku}: already exists under a different user")
-                continue
+            product = db.scalar(select(Product).where(Product.sku == spec.sku, Product.user_id == user.id))
 
             if product is not None and reset:
                 db.query(SalesRecord).filter(SalesRecord.product_id == product.id).delete()

@@ -2,6 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.queries import get_owned_product
@@ -19,7 +20,7 @@ def list_products(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> list[Product]:
-    return list(db.scalars(select(Product).where(Product.user_id == current_user.id)))
+    return list(db.scalars(select(Product).where(Product.user_id == current_user.id).order_by(Product.name)))
 
 
 @router.post("", response_model=ProductRead, status_code=status.HTTP_201_CREATED)
@@ -28,13 +29,13 @@ def create_product(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> Product:
-    existing = db.scalar(select(Product).where(Product.sku == payload.sku))
-    if existing:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "SKU already exists")
-
     product = Product(**payload.model_dump(), user_id=current_user.id)
     db.add(product)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "SKU already exists") from exc
     db.refresh(product)
     return product
 

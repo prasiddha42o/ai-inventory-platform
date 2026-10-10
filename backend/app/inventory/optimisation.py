@@ -33,9 +33,9 @@ reasonable thing for it to mean, just not a demand target.
 from __future__ import annotations
 
 import math
+from statistics import NormalDist
 
-# common service levels -> Z-scores, for callers that want to pick by
-# percentage rather than looking up the Z-score themselves
+# the PRD's rounded values, kept exact for the levels it names
 SERVICE_LEVEL_Z_SCORES: dict[float, float] = {
     0.90: 1.28,
     0.95: 1.65,
@@ -45,10 +45,10 @@ SERVICE_LEVEL_Z_SCORES: dict[float, float] = {
 
 
 def z_score_for_service_level(service_level: float) -> float:
+    """Safety factor for a service level in (0, 1)."""
     if service_level in SERVICE_LEVEL_Z_SCORES:
         return SERVICE_LEVEL_Z_SCORES[service_level]
-    closest = min(SERVICE_LEVEL_Z_SCORES, key=lambda level: abs(level - service_level))
-    return SERVICE_LEVEL_Z_SCORES[closest]
+    return NormalDist().inv_cdf(service_level)
 
 
 def safety_stock(daily_demand_std: float, lead_time_days: float, z_score: float = 1.65) -> float:

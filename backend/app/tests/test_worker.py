@@ -44,6 +44,7 @@ class TestOptionalMlflowRun:
 
 
 class _FakeSession:
+    def scalar(self, _): return None
     def add(self, obj): self.added = obj
     def commit(self): pass
     def refresh(self, obj): pass

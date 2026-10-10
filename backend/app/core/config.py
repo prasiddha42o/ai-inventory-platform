@@ -1,7 +1,10 @@
 """Central application settings, loaded from environment variables / .env."""
 from functools import lru_cache
 
+from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+MIN_SECRET_LENGTH = 32
 
 
 class Settings(BaseSettings):
@@ -30,6 +33,18 @@ class Settings(BaseSettings):
 
     # CORS
     cors_origins: str = "http://localhost:3000"
+
+    @model_validator(mode="after")
+    def _require_real_secret(self) -> "Settings":
+        """Anyone who knows the signing key can log in as anyone, so outside
+        development the app refuses to start on a placeholder or a short one."""
+        if self.environment not in ("development", "test"):
+            if "change-me" in self.secret_key or len(self.secret_key) < MIN_SECRET_LENGTH:
+                raise ValueError(
+                    f"SECRET_KEY must be a random value of at least {MIN_SECRET_LENGTH} characters "
+                    f"when ENVIRONMENT={self.environment}"
+                )
+        return self
 
     @property
     def cors_origin_list(self) -> list[str]:

@@ -1,14 +1,16 @@
 import asyncio
 import logging
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, WebSocket, WebSocketDisconnect, status
+from fastapi.concurrency import run_in_threadpool
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.api.queries import get_owned_product, latest_forecast
 from app.core.deps import get_current_user
+from app.core.security import decode_access_token
 from app.db.session import SessionLocal, get_db
 from app.models.forecast_result import ForecastResult
 from app.models.training_job import TrainingJob, TrainingJobStatus
@@ -22,6 +24,8 @@ logger = logging.getLogger(__name__)
 
 TERMINAL_STATUSES = {TrainingJobStatus.COMPLETED, TrainingJobStatus.FAILED}
 POLL_INTERVAL_SECONDS = 1.5
+AUTH_TIMEOUT_SECONDS = 10
+ACTIVE_JOB_MAX_AGE = timedelta(hours=2)
 
 
 @router.post("/jobs", response_model=TrainingJobRead, status_code=status.HTTP_201_CREATED)
@@ -30,6 +34,21 @@ def create_training_job(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ) -> TrainingJob:
+    # Jobs run one at a time and retrain the whole workspace, so a second one
+    # would only queue up duplicate work. The age limit is so a job orphaned by
+    # a worker crash doesn't block training forever.
+    active = db.scalar(
+        select(TrainingJob.id)
+        .where(
+            TrainingJob.user_id == current_user.id,
+            TrainingJob.status.in_([TrainingJobStatus.PENDING, TrainingJobStatus.RUNNING]),
+            TrainingJob.created_at > datetime.now(timezone.utc) - ACTIVE_JOB_MAX_AGE,
+        )
+        .limit(1)
+    )
+    if active is not None:
+        raise HTTPException(status.HTTP_409_CONFLICT, "A training job is already in progress")
+
     job = TrainingJob(
         user_id=current_user.id,
         status=TrainingJobStatus.PENDING,
@@ -67,7 +86,7 @@ def list_training_jobs(
     stmt = (
         select(TrainingJob)
         .where(TrainingJob.user_id == current_user.id)
-        .order_by(TrainingJob.started_at.desc().nulls_last())
+        .order_by(TrainingJob.created_at.desc())
     )
     return list(db.scalars(stmt))
 
@@ -96,42 +115,52 @@ def get_latest_forecast(
     return latest_forecast(db, product.id)
 
 
+def _job_progress(job_id: uuid.UUID, user_id: uuid.UUID) -> TrainingJobProgress | None:
+    # a session per poll: held open, every watcher would pin a pooled connection
+    with SessionLocal() as db:
+        job = db.scalar(select(TrainingJob).where(TrainingJob.id == job_id, TrainingJob.user_id == user_id))
+        if job is None:
+            return None
+        return TrainingJobProgress(
+            job_id=job.id,
+            status=job.status,
+            best_model_name=job.best_model_name,
+            error_message=job.error_message,
+        )
+
+
 @router.websocket("/jobs/{job_id}/ws")
 async def training_job_progress(websocket: WebSocket, job_id: uuid.UUID) -> None:
     """Streams job status until it reaches a terminal state (COMPLETED/FAILED).
 
+    The client's first message must be {"token": "<access token>"}. Browsers
+    can't set headers on a WebSocket, and a token in the URL would end up in
+    access logs.
+
     Polls the DB rather than subscribing to a broker channel -- simple, and
     fast enough at a ~1.5s interval given jobs run for tens of seconds to
-    minutes, not milliseconds. A pubsub-based push (e.g. Celery task events
-    over Redis) would trade this latency for more moving parts; not worth it
-    at this scale.
+    minutes, not milliseconds.
     """
     await websocket.accept()
-    db = SessionLocal()
     try:
+        try:
+            message = await asyncio.wait_for(websocket.receive_json(), AUTH_TIMEOUT_SECONDS)
+            user_id = decode_access_token(message["token"])
+        except (asyncio.TimeoutError, ValueError, KeyError, TypeError):
+            user_id = None
+        if user_id is None:
+            await websocket.close(status.WS_1008_POLICY_VIOLATION, "Authentication required")
+            return
+
         while True:
-            job = db.get(TrainingJob, job_id)
-            if job is None:
+            progress = await run_in_threadpool(_job_progress, job_id, user_id)
+            if progress is None:
                 await websocket.send_json({"error": "job not found"})
-                await websocket.close()
-                return
-
-            db.refresh(job)
-            await websocket.send_json(
-                TrainingJobProgress(
-                    job_id=job.id,
-                    status=job.status,
-                    best_model_name=job.best_model_name,
-                    error_message=job.error_message,
-                ).model_dump(mode="json")
-            )
-
-            if job.status in TERMINAL_STATUSES:
-                await websocket.close()
-                return
-
+                break
+            await websocket.send_json(progress.model_dump(mode="json"))
+            if progress.status in TERMINAL_STATUSES:
+                break
             await asyncio.sleep(POLL_INTERVAL_SECONDS)
+        await websocket.close()
     except WebSocketDisconnect:
         pass
-    finally:
-        db.close()

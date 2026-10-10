@@ -138,8 +138,10 @@ class TestZScoreLookup:
         assert z_score_for_service_level(0.95) == 1.65
         assert z_score_for_service_level(0.99) == 2.33
 
-    def test_unknown_service_level_snaps_to_closest(self):
-        assert z_score_for_service_level(0.96) == 1.65
+    def test_other_service_levels_use_the_normal_distribution(self):
+        # used to snap to the nearest listed level, so 99.9% got 99%'s buffer
+        assert z_score_for_service_level(0.999) == pytest.approx(3.09, abs=0.01)
+        assert z_score_for_service_level(0.5) == pytest.approx(0.0)
 
 
 class TestRiskClassification:

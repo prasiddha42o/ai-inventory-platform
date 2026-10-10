@@ -8,11 +8,12 @@ separately trips over bcrypt 4.x's new hard 72-byte limit during that same
 self-test. bcrypt itself is actively maintained and this removes a layer
 that was doing nothing for us besides the (mildly buggy) version check.
 """
+import uuid
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import bcrypt
-from jose import JWTError, jwt
+import jwt
 
 from app.core.config import settings
 
@@ -40,6 +41,16 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
         return False
 
 
+# checked when no such account exists, so a login attempt takes as long either
+# way and its timing doesn't reveal which emails are registered
+_DUMMY_HASH = bcrypt.hashpw(b"no such user", bcrypt.gensalt()).decode("utf-8")
+
+
+def verify_login(plain_password: str, hashed_password: str | None) -> bool:
+    matches = verify_password(plain_password, hashed_password or _DUMMY_HASH)
+    return matches and hashed_password is not None
+
+
 def create_access_token(subject: str, expires_delta: timedelta | None = None) -> str:
     expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes=settings.access_token_expire_minutes)
@@ -48,10 +59,12 @@ def create_access_token(subject: str, expires_delta: timedelta | None = None) ->
     return jwt.encode(payload, settings.secret_key, algorithm=settings.algorithm)
 
 
-def decode_access_token(token: str) -> str | None:
-    """Returns the subject (user id) encoded in the token, or None if invalid/expired."""
+def decode_access_token(token: str) -> uuid.UUID | None:
+    """The user id the token was issued for, or None if it's invalid or expired."""
     try:
-        payload = jwt.decode(token, settings.secret_key, algorithms=[settings.algorithm])
-    except JWTError:
+        payload = jwt.decode(
+            token, settings.secret_key, algorithms=[settings.algorithm], options={"require": ["exp", "sub"]}
+        )
+        return uuid.UUID(payload["sub"])
+    except (jwt.InvalidTokenError, ValueError):
         return None
-    return payload.get("sub")

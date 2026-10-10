@@ -2,6 +2,7 @@ import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.queries import get_owned_product
@@ -37,18 +38,15 @@ def create_sales_record(
 ) -> SalesRecord:
     get_owned_product(db, payload.product_id, current_user)
 
-    existing = db.scalar(
-        select(SalesRecord).where(
-            SalesRecord.product_id == payload.product_id,
-            SalesRecord.record_date == payload.record_date,
-        )
-    )
-    if existing:
-        raise HTTPException(status.HTTP_400_BAD_REQUEST, "A sales record already exists for this product/date")
-
     record = SalesRecord(**payload.model_dump())
     db.add(record)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST, "A sales record already exists for this product/date"
+        ) from exc
     db.refresh(record)
     return record
 

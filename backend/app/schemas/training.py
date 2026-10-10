@@ -29,6 +29,7 @@ class TrainingJobRead(BaseModel):
     best_model_name: str | None
     metrics_summary: dict | None
     error_message: str | None
+    created_at: datetime
     started_at: datetime | None
     completed_at: datetime | None
 
