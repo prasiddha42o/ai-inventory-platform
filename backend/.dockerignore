@@ -1,0 +1,16 @@
+# secrets and local state must never end up in an image layer
+.env
+.env.*
+.venv/
+model_artifacts/
+mlruns/
+**/__pycache__/
+**/*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+coverage.xml
+app/tests/
+Dockerfile*
+.dockerignore

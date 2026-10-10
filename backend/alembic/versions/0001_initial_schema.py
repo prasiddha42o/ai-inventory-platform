@@ -5,8 +5,8 @@ Revises:
 Create Date: 2026-02-04
 
 """
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 from sqlalchemy.dialects import postgresql
 
 revision = "0001"
@@ -16,8 +16,8 @@ depends_on = None
 
 
 def upgrade() -> None:
-    op.execute('CREATE EXTENSION IF NOT EXISTS pgcrypto')
-
+    # gen_random_uuid() is built in since Postgres 13, so no pgcrypto extension
+    # (which needs elevated rights to create) is required
     op.create_table(
         "users",
         sa.Column("id", postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()")),

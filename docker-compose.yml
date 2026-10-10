@@ -1,80 +1,96 @@
-services:
-  # Postgres is provided by Neon (serverless) rather than a local container --
-  # set DATABASE_URL / ASYNC_DATABASE_URL in backend/.env to your Neon
-  # connection string (see backend/.env.example). Neon requires SSL:
-  #   DATABASE_URL=postgresql+psycopg2://user:pass@host/db?sslmode=require
-  #   ASYNC_DATABASE_URL=postgresql+asyncpg://user:pass@host/db?ssl=require
+# Postgres is provided by Neon (serverless) rather than a local container --
+# set DATABASE_URL in backend/.env (see backend/.env.example). To run a local
+# Postgres instead:
+#   docker compose -f docker-compose.yml -f docker-compose.local.yml up --build
+#
+# Ports are published on 127.0.0.1 only: Redis and MLflow have no password.
 
+x-backend: &backend
+  image: ai-inventory-backend
+  build: ./backend
+  env_file:
+    - path: ./backend/.env
+      required: false
+  environment: &backend-env
+    # DATABASE_URL intentionally not set here -- it comes from backend/.env
+    REDIS_URL: redis://redis:6379/0
+    CELERY_BROKER_URL: redis://redis:6379/0
+    CELERY_RESULT_BACKEND: redis://redis:6379/1
+    MLFLOW_TRACKING_URI: http://mlflow:5000
+
+services:
   redis:
     image: redis:7-alpine
     ports:
-      - "6379:6379"
+      - "127.0.0.1:6379:6379"
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
       timeout: 5s
       retries: 5
+    restart: unless-stopped
 
   mlflow:
-    image: python:3.11-slim
+    image: ghcr.io/mlflow/mlflow:v2.16.2
     command: >
-      sh -c "pip install --no-cache-dir mlflow==2.16.2 &&
-             mlflow server --host 0.0.0.0 --port 5000
-             --backend-store-uri sqlite:///mlflow.db
-             --default-artifact-root /mlartifacts"
+      mlflow server --host 0.0.0.0 --port 5000
+      --backend-store-uri sqlite:////mlflow/mlflow.db
+      --artifacts-destination /mlflow/artifacts
     ports:
-      # host-side 5001 -> container 5000: port 5000 is commonly claimed on
-      # macOS by AirPlay Receiver (Control Center). Services inside the
-      # compose network still reach this at mlflow:5000, unaffected.
-      - "5001:5000"
+      # host-side 5001: port 5000 is commonly claimed on macOS by AirPlay
+      # Receiver. Inside the compose network it's still mlflow:5000.
+      - "127.0.0.1:5001:5000"
     volumes:
-      - mlflow_data:/mlartifacts
+      - mlflow_data:/mlflow
+    restart: unless-stopped
+
+  migrate:
+    <<: *backend
+    command: alembic upgrade head
 
   backend:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile
-    env_file: ./backend/.env
-    environment:
-      # DATABASE_URL / ASYNC_DATABASE_URL intentionally NOT overridden here --
-      # they come from backend/.env (Neon), unlike the local-only services below.
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/1
-      MLFLOW_TRACKING_URI: http://mlflow:5000
+    <<: *backend
     ports:
-      - "8000:8000"
+      - "127.0.0.1:8000:8000"
+    volumes:
+      - model_artifacts:/app/model_artifacts
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
-    command: >
-      sh -c "alembic upgrade head &&
-             uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://localhost:8000/health/ready', timeout=4)"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
+    restart: unless-stopped
 
   worker:
-    build:
-      context: ./backend
-      dockerfile: Dockerfile.worker
-    env_file: ./backend/.env
-    environment:
-      REDIS_URL: redis://redis:6379/0
-      CELERY_BROKER_URL: redis://redis:6379/0
-      CELERY_RESULT_BACKEND: redis://redis:6379/1
-      MLFLOW_TRACKING_URI: http://mlflow:5000
+    <<: *backend
+    command: celery -A app.workers.celery_app worker --loglevel=info
+    volumes:
+      - model_artifacts:/app/model_artifacts
     depends_on:
+      migrate:
+        condition: service_completed_successfully
       redis:
         condition: service_healthy
+    restart: unless-stopped
 
   frontend:
     build:
       context: ./frontend
-      dockerfile: Dockerfile
-    environment:
-      NEXT_PUBLIC_API_URL: http://localhost:8000
+      args:
+        NEXT_PUBLIC_API_URL: http://localhost:8000
     ports:
-      - "3000:3000"
+      - "127.0.0.1:3000:3000"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   mlflow_data:
+  model_artifacts:

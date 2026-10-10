@@ -1,5 +1,8 @@
 import contextlib
 import os
+import subprocess
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -20,6 +23,16 @@ class TestCeleryWiring:
     def test_worker_imports_register_the_training_task(self):
         # not celery_app.tasks: importing training_task above already put it there
         assert "app.workers.training_task" in celery_app.conf.include
+
+    def test_app_stays_importable_after_celery_removes_the_working_directory(self):
+        # the `celery` command puts it on sys.path only while loading the app;
+        # training subprocesses spawn long after
+        root = Path(training_task.__file__).resolve().parents[2]
+        script = (
+            f"import sys; sys.path.insert(0, {str(root)!r}); import app.workers.celery_app; "
+            f"sys.path.remove({str(root)!r}); assert {str(root)!r} in sys.path"
+        )
+        subprocess.run([sys.executable, "-c", script], check=True, cwd="/")
 
     def test_pool_can_spawn_training_subprocesses(self):
         assert celery_app.conf.worker_pool == "threads"

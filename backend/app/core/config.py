@@ -28,8 +28,8 @@ class Settings(BaseSettings):
     celery_broker_url: str = "redis://localhost:6379/0"
     celery_result_backend: str = "redis://localhost:6379/1"
 
-    # MLflow
-    mlflow_tracking_uri: str = "http://localhost:5000"
+    # MLflow (5001: the host port docker-compose publishes)
+    mlflow_tracking_uri: str = "http://localhost:5001"
 
     # CORS
     cors_origins: str = "http://localhost:3000"

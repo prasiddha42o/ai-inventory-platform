@@ -1,0 +1,33 @@
+# Adds a local Postgres and points the backend services at it, overriding
+# whatever DATABASE_URL backend/.env holds.
+
+x-local-db: &local-db
+  environment:
+    DATABASE_URL: postgresql+psycopg2://postgres:postgres@postgres:5432/inventory_ai
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: inventory_ai
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d inventory_ai"]
+      interval: 3s
+      timeout: 5s
+      retries: 20
+
+  migrate:
+    <<: *local-db
+    depends_on:
+      postgres:
+        condition: service_healthy
+  backend:
+    <<: *local-db
+  worker:
+    <<: *local-db
+
+volumes:
+  postgres_data:

@@ -1,26 +1,11 @@
+# NFR-QUAL-01 asks for >=80%. Measured over the whole app, which needs the
+# integration tests (TEST_DATABASE_URL) to pass -- CI always runs them.
 [run]
-# NFR-QUAL-01's >=80% target was written for feature engineering + loss
-# metric calculations specifically (app/features, app/ml/metrics, app/
-# inventory) -- but `source = app` alone (the previous setting here)
-# measured coverage across the *entire* app package, just with a few heavy
-# modules omitted. That's a materially different, much larger denominator
-# (every route, schema, model, the ingestion pipeline, xai, simulation...),
-# diluted further every time a new unrelated module gets added -- the
-# fail_under=80 gate was never actually checking what the comment next to
-# it claimed it was checking.
-#
-# `source` stays at the package level (coverage.py needs a real importable
-# package/dir here to trace correctly -- a bare .py file in `source` mixed
-# with directories silently fails to trace at all, logged only as a
-# "Module ... was never imported" warning rather than an error). Scoping is
-# instead done in [report] `include`, which filters both what's displayed
-# and what counts toward fail_under.
 source = app
 
 [report]
-include =
-    app/features/*
-    app/ml/metrics.py
-    app/inventory/*
+omit =
+    */app/tests/*
+    */app/scripts/*
 fail_under = 80
 show_missing = True

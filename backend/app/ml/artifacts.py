@@ -19,6 +19,7 @@ one.
 from __future__ import annotations
 
 import logging
+import os
 import pickle
 import uuid
 from dataclasses import dataclass
@@ -33,7 +34,9 @@ from app.ml.models.base import ForecastModel
 
 logger = logging.getLogger(__name__)
 
-ARTIFACT_DIR = Path(__file__).resolve().parents[2] / "model_artifacts"
+# the worker writes these and the API reads them: in separate containers, both
+# need this on a shared volume
+ARTIFACT_DIR = Path(os.environ.get("MODEL_ARTIFACT_DIR") or Path(__file__).resolve().parents[2] / "model_artifacts")
 
 
 @dataclass

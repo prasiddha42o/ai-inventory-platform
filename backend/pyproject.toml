@@ -18,3 +18,8 @@ ignore = [
 [tool.black]
 line-length = 120
 target-version = ["py311"]
+
+[tool.ruff.lint.isort]
+# backend/alembic (the migrations) would otherwise make ruff treat the alembic
+# package as first-party
+known-third-party = ["alembic"]

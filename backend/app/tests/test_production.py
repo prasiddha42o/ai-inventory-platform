@@ -65,6 +65,12 @@ class TestFitAndForecast:
         result, _ = forecast("moving_average")
         assert result.daily[0] == pytest.approx(frames[0]["quantity_sold"].tail(7).mean())
 
+    def test_prophet_keeps_its_daily_shape(self, forecast):
+        # also the check that Prophet's Stan backend is installed and working
+        result, _ = forecast("prophet")
+        assert max(result.daily) - min(result.daily) > 5  # the weekly spike
+        assert all(lo <= p <= hi for lo, p, hi in zip(result.lower, result.daily, result.upper))
+
     def test_interval_brackets_every_day(self, forecast):
         result, _ = forecast("seasonal_naive")
         assert all(lo <= p <= hi for lo, p, hi in zip(result.lower, result.daily, result.upper))

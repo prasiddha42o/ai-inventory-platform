@@ -12,8 +12,8 @@ this visible on the row itself -- rather than only in application logs -- is
 the point: a silently-chosen fallback is exactly the kind of thing this
 column exists to stop being silent.
 """
-from alembic import op
 import sqlalchemy as sa
+from alembic import op
 
 revision = "0002"
 down_revision = "0001"
