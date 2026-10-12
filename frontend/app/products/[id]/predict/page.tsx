@@ -1,14 +1,17 @@
 "use client";
 
-import { useState } from "react";
-import Link from "next/link";
+import { cloneElement, useId, useState } from "react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, LinkButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { ErrorMessage, Muted } from "@/components/ui/feedback";
+import { Field } from "@/components/ui/field";
+import { Select } from "@/components/ui/select";
 import { Label } from "@/components/ui/label";
-import { api, ApiError } from "@/lib/api";
-import type { PredictionResponse } from "@/lib/types";
+import { api, errorMessage } from "@/lib/api";
+import { useApi } from "@/lib/useApi";
+import type { PredictionResponse, SalesRecord } from "@/lib/types";
 
 // Matches OVERRIDE_AWARE_MODELS in backend/app/schemas/prediction.py -- Prophet
 // and the LSTM don't condition on these overrides at predict time, so they're
@@ -21,6 +24,14 @@ const MODEL_OPTIONS = [
 
 const WEATHER_OPTIONS = ["clear", "cloudy", "rain", "snow", "storm"];
 
+const MAX_DAYS_AHEAD = 90;
+
+function addDays(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
 interface OverrideField<T> {
   enabled: boolean;
   value: T;
@@ -32,11 +43,12 @@ function field<T>(value: T): OverrideField<T> {
 
 export default function PredictPage({ params }: { params: { id: string } }) {
   const [modelName, setModelName] = useState("xgboost");
-  const [forecastDate, setForecastDate] = useState(() => {
-    const d = new Date();
-    d.setDate(d.getDate() + 7);
-    return d.toISOString().slice(0, 10);
-  });
+  // Predictions reach at most 90 days past the last sale, which may be a while
+  // ago, so the default is a week after that rather than after today.
+  const sales = useApi<SalesRecord[]>(`/api/v1/sales/${params.id}`);
+  const lastSale = sales.data?.at(-1)?.record_date;
+  const [chosenDate, setChosenDate] = useState<string | null>(null);
+  const forecastDate = chosenDate ?? (lastSale ? addDays(lastSale, 7) : "");
 
   const [unitPrice, setUnitPrice] = useState(field(""));
   const [promoActive, setPromoActive] = useState(field(true));
@@ -67,7 +79,7 @@ export default function PredictPage({ params }: { params: { id: string } }) {
       const res = await api.post<PredictionResponse>(`/api/v1/predictions/${params.id}`, payload);
       setResult(res);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Prediction failed");
+      setError(errorMessage(err, "Prediction failed"));
     } finally {
       setBusy(false);
     }
@@ -75,7 +87,7 @@ export default function PredictPage({ params }: { params: { id: string } }) {
 
   return (
     <AppShell>
-      <div className="mb-6 flex items-center justify-between">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold">Predict</h1>
           <p className="text-sm text-muted-foreground">
@@ -83,9 +95,9 @@ export default function PredictPage({ params }: { params: { id: string } }) {
             Simulator, which uses a fast elasticity approximation instead of the actual trained model.
           </p>
         </div>
-        <Link href={`/products/${params.id}`}>
-          <Button variant="outline">Back to product</Button>
-        </Link>
+        <LinkButton variant="outline" href={`/products/${params.id}`}>
+          Back to product
+        </LinkButton>
       </div>
 
       <div className="grid gap-6 lg:grid-cols-2">
@@ -97,10 +109,8 @@ export default function PredictPage({ params }: { params: { id: string } }) {
           <CardContent>
             <form onSubmit={handleSubmit} className="flex flex-col gap-5">
               <div className="grid grid-cols-2 gap-4">
-                <div className="flex flex-col gap-1.5">
-                  <Label>Model</Label>
-                  <select
-                    className="h-10 rounded-md border border-border bg-background px-3 text-sm"
+                <Field label="Model">
+                  <Select
                     value={modelName}
                     onChange={(e) => setModelName(e.target.value)}
                   >
@@ -109,22 +119,24 @@ export default function PredictPage({ params }: { params: { id: string } }) {
                         {m.label}
                       </option>
                     ))}
-                  </select>
-                </div>
-                <div className="flex flex-col gap-1.5">
-                  <Label>Forecast date</Label>
+                  </Select>
+                </Field>
+                <Field label="Forecast date">
                   <Input
                     type="date"
                     required
                     value={forecastDate}
-                    onChange={(e) => setForecastDate(e.target.value)}
+                    min={lastSale && addDays(lastSale, 1)}
+                    max={lastSale && addDays(lastSale, MAX_DAYS_AHEAD)}
+                    onChange={(e) => setChosenDate(e.target.value)}
                   />
-                </div>
+                </Field>
               </div>
 
               <OverrideRow label="Unit price" enabled={unitPrice.enabled} onToggle={(v) => setUnitPrice({ ...unitPrice, enabled: v })}>
                 <Input
                   type="number"
+                  min={0}
                   step="0.01"
                   disabled={!unitPrice.enabled}
                   value={unitPrice.value}
@@ -133,21 +145,22 @@ export default function PredictPage({ params }: { params: { id: string } }) {
               </OverrideRow>
 
               <OverrideRow label="Promotion active" enabled={promoActive.enabled} onToggle={(v) => setPromoActive({ ...promoActive, enabled: v })}>
-                <select
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm disabled:opacity-50"
+                <Select
                   disabled={!promoActive.enabled}
                   value={promoActive.value ? "true" : "false"}
                   onChange={(e) => setPromoActive({ ...promoActive, value: e.target.value === "true" })}
                 >
                   <option value="true">Yes</option>
                   <option value="false">No</option>
-                </select>
+                </Select>
               </OverrideRow>
 
               <OverrideRow label="Discount %" enabled={discountPct.enabled} onToggle={(v) => setDiscountPct({ ...discountPct, enabled: v })}>
                 <Input
                   type="number"
-                  step="1"
+                  min={0}
+                  max={100}
+                  step="any"
                   disabled={!discountPct.enabled}
                   value={discountPct.value}
                   onChange={(e) => setDiscountPct({ ...discountPct, value: e.target.value })}
@@ -155,20 +168,18 @@ export default function PredictPage({ params }: { params: { id: string } }) {
               </OverrideRow>
 
               <OverrideRow label="Holiday" enabled={isHoliday.enabled} onToggle={(v) => setIsHoliday({ ...isHoliday, enabled: v })}>
-                <select
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm disabled:opacity-50"
+                <Select
                   disabled={!isHoliday.enabled}
                   value={isHoliday.value ? "true" : "false"}
                   onChange={(e) => setIsHoliday({ ...isHoliday, value: e.target.value === "true" })}
                 >
                   <option value="true">Yes</option>
                   <option value="false">No</option>
-                </select>
+                </Select>
               </OverrideRow>
 
               <OverrideRow label="Weather" enabled={weather.enabled} onToggle={(v) => setWeather({ ...weather, enabled: v })}>
-                <select
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm disabled:opacity-50"
+                <Select
                   disabled={!weather.enabled}
                   value={weather.value}
                   onChange={(e) => setWeather({ ...weather, value: e.target.value })}
@@ -178,7 +189,7 @@ export default function PredictPage({ params }: { params: { id: string } }) {
                       {w}
                     </option>
                   ))}
-                </select>
+                </Select>
               </OverrideRow>
 
               <OverrideRow label="Temperature (°C)" enabled={temperature.enabled} onToggle={(v) => setTemperature({ ...temperature, enabled: v })}>
@@ -191,8 +202,10 @@ export default function PredictPage({ params }: { params: { id: string } }) {
                 />
               </OverrideRow>
 
-              {error && <p className="text-sm text-critical">{error}</p>}
-              <Button type="submit" disabled={busy}>
+              {sales.error && <ErrorMessage message={sales.error} onRetry={sales.reload} />}
+              {sales.data?.length === 0 && <Muted>Upload sales history first.</Muted>}
+              {error && <ErrorMessage message={error} />}
+              <Button type="submit" disabled={busy || !lastSale}>
                 {busy ? "Predicting…" : "Generate prediction"}
               </Button>
             </form>
@@ -217,7 +230,7 @@ export default function PredictPage({ params }: { params: { id: string } }) {
                     {Object.entries(result.features_used).map(([k, v]) => (
                       <div key={k} className="flex justify-between border-b border-border py-1">
                         <span className="text-muted-foreground">{k}</span>
-                        <span>{typeof v === "boolean" ? (v ? "true" : "false") : v}</span>
+                        <span>{typeof v === "boolean" ? (v ? "true" : "false") : Number(v.toFixed(2))}</span>
                       </div>
                     ))}
                   </div>
@@ -242,19 +255,23 @@ function OverrideRow({
   label: string;
   enabled: boolean;
   onToggle: (v: boolean) => void;
-  children: React.ReactNode;
+  children: React.ReactElement<{ id?: string }>;
 }) {
+  const id = useId();
   return (
     <div className="flex items-center gap-3">
       <input
         type="checkbox"
+        aria-label={`Set ${label.toLowerCase()}`}
         checked={enabled}
         onChange={(e) => onToggle(e.target.checked)}
         className="h-4 w-4 shrink-0"
       />
       <div className="flex-1">
-        <Label className="mb-1 block text-xs text-muted-foreground">{label}</Label>
-        {children}
+        <Label htmlFor={id} className="mb-1 block text-xs text-muted-foreground">
+          {label}
+        </Label>
+        {cloneElement(children, { id })}
       </div>
     </div>
   );

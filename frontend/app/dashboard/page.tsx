@@ -1,12 +1,12 @@
 "use client";
 
-import { useEffect, useState } from "react";
 import Link from "next/link";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { UrgencyBadge } from "@/components/ui/badge";
-import { api } from "@/lib/api";
-import type { InventoryRecommendation, Product } from "@/lib/types";
+import { ErrorMessage, Muted } from "@/components/ui/feedback";
+import { useApi } from "@/lib/useApi";
+import type { InventoryRecommendation, Product, UrgencyStatus } from "@/lib/types";
 
 interface KpiTileProps {
   label: string;
@@ -25,37 +25,30 @@ function KpiTile({ label, value, accent }: KpiTileProps) {
   );
 }
 
+const URGENCY_ORDER: UrgencyStatus[] = ["CRITICAL", "WARNING", "OVERSTOCKED", "OPTIMAL"];
+
 export default function DashboardPage() {
-  const [products, setProducts] = useState<Product[]>([]);
-  const [recommendations, setRecommendations] = useState<InventoryRecommendation[]>([]);
-  const [loading, setLoading] = useState(true);
+  const products = useApi<Product[]>("/api/v1/products");
+  const recs = useApi<InventoryRecommendation[]>("/api/v1/inventory/recommendations");
+  const error = products.error ?? recs.error;
 
-  useEffect(() => {
-    Promise.all([
-      api.get<Product[]>("/api/v1/products"),
-      api.get<InventoryRecommendation[]>("/api/v1/inventory/recommendations"),
-    ])
-      .then(([productsRes, recsRes]) => {
-        setProducts(productsRes);
-        setRecommendations(recsRes);
-      })
-      .finally(() => setLoading(false));
-  }, []);
-
-  const productById = new Map(products.map((p) => [p.id, p]));
-  const counts = { CRITICAL: 0, WARNING: 0, OPTIMAL: 0, OVERSTOCKED: 0 };
-  for (const rec of recommendations) counts[rec.urgency_status] += 1;
+  const productById = new Map(products.data?.map((p) => [p.id, p]));
+  const recommendations = [...(recs.data ?? [])].sort(
+    (a, b) => URGENCY_ORDER.indexOf(a.urgency_status) - URGENCY_ORDER.indexOf(b.urgency_status),
+  );
+  const count = (status: UrgencyStatus) =>
+    recs.data ? recommendations.filter((r) => r.urgency_status === status).length : "—";
 
   return (
     <AppShell>
       <h1 className="mb-6 text-2xl font-bold">Dashboard</h1>
 
       <div className="mb-8 grid grid-cols-2 gap-4 lg:grid-cols-5">
-        <KpiTile label="Products tracked" value={products.length} />
-        <KpiTile label="Critical" value={counts.CRITICAL} accent="text-critical" />
-        <KpiTile label="Warning" value={counts.WARNING} accent="text-warning" />
-        <KpiTile label="Optimal" value={counts.OPTIMAL} accent="text-optimal" />
-        <KpiTile label="Overstocked" value={counts.OVERSTOCKED} accent="text-overstocked" />
+        <KpiTile label="Products tracked" value={products.data?.length ?? "—"} />
+        <KpiTile label="Critical" value={count("CRITICAL")} accent="text-critical" />
+        <KpiTile label="Warning" value={count("WARNING")} accent="text-warning" />
+        <KpiTile label="Optimal" value={count("OPTIMAL")} accent="text-optimal" />
+        <KpiTile label="Overstocked" value={count("OVERSTOCKED")} accent="text-overstocked" />
       </div>
 
       <Card>
@@ -63,8 +56,16 @@ export default function DashboardPage() {
           <CardTitle>Reorder recommendations</CardTitle>
         </CardHeader>
         <CardContent>
-          {loading ? (
-            <p className="text-sm text-muted-foreground">Loading…</p>
+          {error ? (
+            <ErrorMessage
+              message={error}
+              onRetry={() => {
+                products.reload();
+                recs.reload();
+              }}
+            />
+          ) : recs.loading ? (
+            <Muted>Loading…</Muted>
           ) : recommendations.length === 0 ? (
             <p className="text-sm text-muted-foreground">
               No recommendations generated yet. Head to a product page to run a training job and generate one.
@@ -74,12 +75,12 @@ export default function DashboardPage() {
               <table className="w-full text-sm">
                 <thead>
                   <tr className="border-b border-border text-left text-muted-foreground">
-                    <th className="pb-2 font-medium">Product</th>
-                    <th className="pb-2 font-medium">Current Stock</th>
-                    <th className="pb-2 font-medium">Safety Stock</th>
-                    <th className="pb-2 font-medium">Reorder Point</th>
-                    <th className="pb-2 font-medium">Recommended Qty</th>
-                    <th className="pb-2 font-medium">Status</th>
+                    <th className="whitespace-nowrap pb-2 pr-4 font-medium">Product</th>
+                    <th className="whitespace-nowrap pb-2 pr-4 font-medium">Current Stock</th>
+                    <th className="whitespace-nowrap pb-2 pr-4 font-medium">Safety Stock</th>
+                    <th className="whitespace-nowrap pb-2 pr-4 font-medium">Reorder Point</th>
+                    <th className="whitespace-nowrap pb-2 pr-4 font-medium">Recommended Qty</th>
+                    <th className="whitespace-nowrap pb-2 pr-4 font-medium">Status</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -87,16 +88,16 @@ export default function DashboardPage() {
                     const product = productById.get(rec.product_id);
                     return (
                       <tr key={rec.id} className="border-b border-border last:border-0">
-                        <td className="py-2.5">
+                        <td className="py-2.5 pr-4">
                           <Link href={`/products/${rec.product_id}`} className="font-medium hover:underline">
                             {product?.name ?? rec.product_id}
                           </Link>
                         </td>
-                        <td className="py-2.5">{rec.current_stock}</td>
-                        <td className="py-2.5">{rec.safety_stock}</td>
-                        <td className="py-2.5">{rec.reorder_point}</td>
-                        <td className="py-2.5">{rec.recommended_purchase_qty}</td>
-                        <td className="py-2.5">
+                        <td className="py-2.5 pr-4 tabular-nums">{rec.current_stock}</td>
+                        <td className="py-2.5 pr-4 tabular-nums">{rec.safety_stock}</td>
+                        <td className="py-2.5 pr-4 tabular-nums">{rec.reorder_point}</td>
+                        <td className="py-2.5 pr-4 tabular-nums">{rec.recommended_purchase_qty}</td>
+                        <td className="py-2.5 pr-4">
                           <UrgencyBadge status={rec.urgency_status} />
                         </td>
                       </tr>

@@ -1,69 +1,66 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
-import { useRouter, useSearchParams } from "next/navigation";
+import { Suspense, useEffect, useId, useState } from "react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Label } from "@/components/ui/label";
 import { UrgencyBadge } from "@/components/ui/badge";
-import { api, ApiError } from "@/lib/api";
-import type { Product, ScenarioResult } from "@/lib/types";
+import { ProductPicker, useSelectedProduct } from "@/components/ProductPicker";
+import { ErrorMessage, Muted, Row } from "@/components/ui/feedback";
+import { api, errorMessage } from "@/lib/api";
+import type { ScenarioResult } from "@/lib/types";
+
+const DEBOUNCE_MS = 150;
 
 function SimulationInner() {
-  const searchParams = useSearchParams();
-  const router = useRouter();
-  const productId = searchParams.get("product");
-
-  const [products, setProducts] = useState<Product[]>([]);
+  const { productId, products, select } = useSelectedProduct();
   const [priceChangePct, setPriceChangePct] = useState(0);
   const [leadTimeDelta, setLeadTimeDelta] = useState(0);
   const [promoActive, setPromoActive] = useState(false);
-  const [result, setResult] = useState<ScenarioResult | null>(null);
+  const [outcome, setOutcome] = useState<{ productId: string; result: ScenarioResult; ms: number } | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [latencyMs, setLatencyMs] = useState<number | null>(null);
-
-  useEffect(() => {
-    api.get<Product[]>("/api/v1/products").then((res) => {
-      setProducts(res);
-      if (!productId && res.length > 0) router.replace(`/simulation?product=${res[0].id}`);
-    });
-  }, [productId, router]);
 
   useEffect(() => {
     if (!productId) return;
-    const started = performance.now();
-    setError(null);
-    api
-      .post<ScenarioResult>(`/api/v1/simulation/${productId}`, {
-        price_change_pct: priceChangePct,
-        lead_time_delta_days: leadTimeDelta,
-        promo_active: promoActive,
-        service_level: 0.95,
-      })
-      .then((res) => {
-        setResult(res);
-        setLatencyMs(Math.round(performance.now() - started));
-      })
-      .catch((err) => setError(err instanceof ApiError ? err.message : "Simulation failed"));
-    // debounced-free: NFR-PERF-01 targets <800ms, so we can afford to fire on every slider tick
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      const started = performance.now();
+      api
+        .post<ScenarioResult>(
+          `/api/v1/simulation/${productId}`,
+          { price_change_pct: priceChangePct, lead_time_delta_days: leadTimeDelta, promo_active: promoActive },
+          controller.signal,
+        )
+        .then((result) => {
+          setOutcome({ productId, result, ms: Math.round(performance.now() - started) });
+          setError(null);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          setOutcome(null);
+          setError(errorMessage(err, "Simulation failed"));
+        });
+    }, DEBOUNCE_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [productId, priceChangePct, leadTimeDelta, promoActive]);
+
+  // never show one product's numbers under another's name
+  const result = outcome?.productId === productId ? outcome?.result : undefined;
 
   return (
     <AppShell>
-      <div className="mb-6 flex items-center justify-between">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-2xl font-bold">What-If Simulator</h1>
-        <select
-          className="h-10 rounded-md border border-border bg-background px-3 text-sm"
-          value={productId ?? ""}
-          onChange={(e) => router.push(`/simulation?product=${e.target.value}`)}
-        >
-          {products.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        {products.data && products.data.length > 0 && (
+          <ProductPicker products={products.data} value={productId} onChange={select} />
+        )}
       </div>
+
+      {products.error && <ErrorMessage message={products.error} onRetry={products.reload} />}
+      {products.data?.length === 0 && <Muted>Add a product with sales history to simulate.</Muted>}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Card>
@@ -103,11 +100,11 @@ function SimulationInner() {
           <CardHeader>
             <CardTitle>Projected outcome</CardTitle>
             <CardDescription>
-              {latencyMs !== null ? `Recomputed in ${latencyMs}ms (NFR-PERF-01 target: <800ms)` : "Adjust a slider"}
+              {result && outcome ? `Recomputed in ${outcome.ms}ms` : "Adjust a slider"}
             </CardDescription>
           </CardHeader>
           <CardContent className="flex flex-col gap-3">
-            {error && <p className="text-sm text-critical">{error}</p>}
+            {error && <ErrorMessage message={error} />}
             {result && (
               <>
                 <div className="flex items-center justify-between">
@@ -143,10 +140,12 @@ function SliderField({
   value: number;
   onChange: (v: number) => void;
 }) {
+  const id = useId();
   return (
     <div className="flex flex-col gap-2">
-      <Label>{label}</Label>
+      <Label htmlFor={id}>{label}</Label>
       <input
+        id={id}
         type="range"
         min={min}
         max={max}
@@ -154,15 +153,6 @@ function SliderField({
         onChange={(e) => onChange(Number(e.target.value))}
         className="w-full accent-[hsl(var(--primary))]"
       />
-    </div>
-  );
-}
-
-function Row({ label, value }: { label: string; value: number | string }) {
-  return (
-    <div className="flex items-center justify-between text-sm">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="font-medium">{value}</span>
     </div>
   );
 }

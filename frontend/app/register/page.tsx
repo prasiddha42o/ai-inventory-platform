@@ -3,8 +3,9 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { api, login, ApiError } from "@/lib/api";
+import { api, login, errorMessage } from "@/lib/api";
 import { Button } from "@/components/ui/button";
+import { ErrorMessage } from "@/components/ui/feedback";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
@@ -24,9 +25,9 @@ export default function RegisterPage() {
     try {
       await api.post("/api/v1/auth/register", { email, password, full_name: fullName || undefined });
       await login(email, password);
-      router.push("/dashboard");
+      router.replace("/dashboard");
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Something went wrong");
+      setError(errorMessage(err, "Something went wrong"));
     } finally {
       setLoading(false);
     }
@@ -43,13 +44,14 @@ export default function RegisterPage() {
           <form onSubmit={handleSubmit} className="flex flex-col gap-4">
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="fullName">Full name</Label>
-              <Input id="fullName" value={fullName} onChange={(e) => setFullName(e.target.value)} />
+              <Input id="fullName" autoComplete="name" maxLength={100} value={fullName} onChange={(e) => setFullName(e.target.value)} />
             </div>
             <div className="flex flex-col gap-1.5">
               <Label htmlFor="email">Email</Label>
               <Input
                 id="email"
                 type="email"
+                autoComplete="email"
                 required
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
@@ -60,13 +62,15 @@ export default function RegisterPage() {
               <Input
                 id="password"
                 type="password"
+                autoComplete="new-password"
                 required
                 minLength={8}
+                maxLength={128}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
               />
             </div>
-            {error && <p className="text-sm text-critical">{error}</p>}
+            {error && <ErrorMessage message={error} />}
             <Button type="submit" disabled={loading} className="mt-2">
               {loading ? "Creating…" : "Create account"}
             </Button>

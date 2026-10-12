@@ -1,12 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+import { Button, LinkButton } from "@/components/ui/button";
+import { ErrorMessage } from "@/components/ui/feedback";
+import { Select } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
-import { api, ApiError } from "@/lib/api";
+import { api, errorMessage } from "@/lib/api";
 import type { CsvCommitResponse, CsvPreviewResponse } from "@/lib/types";
 
 export default function UploadCsvPage({ params }: { params: { id: string } }) {
@@ -31,7 +32,7 @@ export default function UploadCsvPage({ params }: { params: { id: string } }) {
       const res = await api.post<CsvPreviewResponse>("/api/v1/ingestion/preview", formData);
       setPreview(res);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to preview file");
+      setError(errorMessage(err, "Failed to preview file"));
       setPreview(null);
     } finally {
       setBusy(false);
@@ -56,7 +57,7 @@ export default function UploadCsvPage({ params }: { params: { id: string } }) {
       setCommitResult(res);
       setPreview(null);
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : "Failed to commit rows");
+      setError(errorMessage(err, "Failed to commit rows"));
     } finally {
       setBusy(false);
     }
@@ -66,11 +67,11 @@ export default function UploadCsvPage({ params }: { params: { id: string } }) {
 
   return (
     <AppShell>
-      <div className="mb-6 flex items-center justify-between">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-2xl font-bold">Upload sales history (CSV)</h1>
-        <Link href={`/products/${params.id}`}>
-          <Button variant="outline">Back to product</Button>
-        </Link>
+        <LinkButton variant="outline" href={`/products/${params.id}`}>
+          Back to product
+        </LinkButton>
       </div>
 
       <Card className="mb-6">
@@ -78,18 +79,23 @@ export default function UploadCsvPage({ params }: { params: { id: string } }) {
           <CardTitle>1. Choose a file</CardTitle>
           <CardDescription>
             Any daily sales CSV — column names don&apos;t need to match exactly, auto-mapping fuzzy-matches
-            them (FR-DATA-01). Anything below 85% confidence is flagged for you to map manually.
+            them. Anything below 85% confidence is ignored unless you choose its column. Up to 10 MB.
           </CardDescription>
         </CardHeader>
         <CardContent>
           <input
             type="file"
             accept=".csv"
+            aria-label="CSV file"
             onChange={handleFileChange}
             disabled={busy}
             className="text-sm file:mr-4 file:rounded-md file:border-0 file:bg-primary file:px-4 file:py-2 file:text-sm file:font-medium file:text-primary-foreground"
           />
-          {error && <p className="mt-3 text-sm text-critical">{error}</p>}
+          {error && (
+            <div className="mt-3">
+              <ErrorMessage message={error} />
+            </div>
+          )}
         </CardContent>
       </Card>
 
@@ -115,7 +121,7 @@ export default function UploadCsvPage({ params }: { params: { id: string } }) {
                     {preview.mappings.map((m) => (
                       <tr key={m.canonical_field} className="border-b border-border last:border-0">
                         <td className="py-2.5 font-mono text-xs">{m.canonical_field}</td>
-                        <td className="py-2.5">{manualMappings[m.canonical_field] ?? m.source_column ?? "—"}</td>
+                        <td className="py-2.5">{manualMappings[m.canonical_field] || (m.needs_manual_review ? "—" : m.source_column)}</td>
                         <td className="py-2.5">
                           {m.needs_manual_review ? (
                             <Badge variant="warning">{Math.round(m.confidence * 100)}%</Badge>
@@ -124,22 +130,23 @@ export default function UploadCsvPage({ params }: { params: { id: string } }) {
                           )}
                         </td>
                         <td className="py-2.5">
-                          {m.needs_manual_review && (
-                            <select
-                              className="h-8 rounded-md border border-border bg-background px-2 text-xs"
+                          <Select
+                              aria-label={`Column for ${m.canonical_field}`}
+                              className="h-8 w-auto px-2 text-xs"
                               value={manualMappings[m.canonical_field] ?? ""}
                               onChange={(e) =>
-                                setManualMappings((prev) => ({ ...prev, [m.canonical_field]: e.target.value }))
+                                setManualMappings(({ [m.canonical_field]: _, ...rest }) =>
+                                  e.target.value ? { ...rest, [m.canonical_field]: e.target.value } : rest,
+                                )
                               }
                             >
-                              <option value="">Choose column…</option>
+                              <option value="">{m.needs_manual_review ? "Not mapped" : "Automatic"}</option>
                               {preview.headers.map((h) => (
                                 <option key={h} value={h}>
                                   {h}
                                 </option>
                               ))}
-                            </select>
-                          )}
+                          </Select>
                         </td>
                       </tr>
                     ))}
@@ -207,14 +214,24 @@ export default function UploadCsvPage({ params }: { params: { id: string } }) {
               )}
               .
             </p>
-            {commitResult.rejected_reasons.map((reason, i) => (
+            {commitResult.rows_already_present > 0 && (
+              <p className="text-muted-foreground">
+                {commitResult.rows_already_present} row(s) left unchanged: those dates already have sales.
+              </p>
+            )}
+            {commitResult.duplicates_removed > 0 && (
+              <p className="text-muted-foreground">
+                {commitResult.duplicates_removed} row(s) repeated a date in the file; the first was kept.
+              </p>
+            )}
+            {[...commitResult.rejected_reasons, ...commitResult.warnings].map((reason, i) => (
               <p key={i} className="text-muted-foreground">
                 {reason}
               </p>
             ))}
-            <Link href={`/products/${params.id}`} className="mt-2">
-              <Button variant="outline">Back to product</Button>
-            </Link>
+            <LinkButton variant="outline" className="mt-2 self-start" href={`/products/${params.id}`}>
+              Back to product
+            </LinkButton>
           </CardContent>
         </Card>
       )}

@@ -1,10 +1,12 @@
 const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
+const TOKEN_KEY = "access_token";
 
 function getToken(): string | null {
   if (typeof window === "undefined") return null;
-  return localStorage.getItem("access_token");
+  return localStorage.getItem(TOKEN_KEY);
 }
 
+/** status 0 means the request never reached the server. */
 export class ApiError extends Error {
   constructor(
     public status: number,
@@ -15,77 +17,108 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+interface ValidationIssue {
+  loc?: (string | number)[];
+  msg?: string;
+}
+
+/** FastAPI's `detail` is a string for our own errors and a list for 422s. */
+export function describeDetail(detail: unknown, fallback: string): string {
+  if (typeof detail === "string") return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    return (detail as ValidationIssue[])
+      .map(({ loc, msg }) => {
+        const field = (loc ?? []).filter((part) => part !== "body").join(".").replaceAll("_", " ");
+        const text = (msg ?? "is invalid").replace(/^Value error, /, "");
+        return field ? `${field}: ${text}` : text;
+      })
+      .join("; ");
+  }
+  return fallback;
+}
+
+export function errorMessage(err: unknown, fallback: string): string {
+  return err instanceof ApiError ? err.message : fallback;
+}
+
+async function send(path: string, options: RequestInit): Promise<Response> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, options);
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") throw err;
+    throw new ApiError(0, "Can't reach the server. Check your connection and try again.");
+  }
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    throw new ApiError(res.status, describeDetail(body?.detail, res.statusText || "Request failed"));
+  }
+  return res;
+}
+
+async function authorized(path: string, options: RequestInit = {}): Promise<Response> {
   const token = getToken();
   const headers = new Headers(options.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
-  if (options.body && !(options.body instanceof FormData)) {
-    headers.set("Content-Type", "application/json");
-  }
+  if (options.body && !(options.body instanceof FormData)) headers.set("Content-Type", "application/json");
 
-  const res = await fetch(`${API_URL}${path}`, { ...options, headers });
-
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ detail: res.statusText }));
-    if (res.status === 401 && typeof window !== "undefined") {
-      // Token missing/expired/invalid -- AppShell guards page mount, but this
-      // covers a token going stale mid-session (e.g. expires while the tab is
-      // open). Without it, every protected call just 401s forever with no
-      // visible feedback, which is exactly the "site is broken" symptom this
-      // was written to fix.
-      localStorage.removeItem("access_token");
-      if (!window.location.pathname.startsWith("/login")) {
-        window.location.href = "/login";
-      }
+  try {
+    return await send(path, { ...options, headers });
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 401) {
+      // the token expired or was revoked mid-session
+      logout();
+      if (!window.location.pathname.startsWith("/login")) window.location.href = "/login";
     }
-    throw new ApiError(res.status, body.detail ?? "Request failed");
+    throw err;
   }
+}
 
-  if (res.status === 204) return undefined as T;
-  return res.json() as Promise<T>;
+async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const res = await authorized(path, options);
+  return (res.status === 204 ? undefined : await res.json()) as T;
 }
 
 function serializeBody(body: unknown): BodyInit | undefined {
   if (body === undefined) return undefined;
-  // FormData (file uploads) must pass through untouched -- JSON.stringify on
-  // a FormData instance silently produces "{}" rather than throwing, so this
-  // was a real bug: request() already special-cases FormData to skip setting
-  // a Content-Type header (letting the browser set the multipart boundary),
-  // but api.post/api.patch below stringified every body unconditionally.
+  // FormData (file uploads) must pass through untouched: JSON.stringify
+  // silently turns it into "{}"
   if (body instanceof FormData) return body;
   return JSON.stringify(body);
 }
 
 export const api = {
-  get: <T>(path: string) => request<T>(path),
-  post: <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body: serializeBody(body) }),
+  get: <T>(path: string, signal?: AbortSignal) => request<T>(path, { signal }),
+  post: <T>(path: string, body?: unknown, signal?: AbortSignal) =>
+    request<T>(path, { method: "POST", body: serializeBody(body), signal }),
   patch: <T>(path: string, body?: unknown) => request<T>(path, { method: "PATCH", body: serializeBody(body) }),
   delete: <T>(path: string) => request<T>(path, { method: "DELETE" }),
 };
 
-export async function login(email: string, password: string): Promise<string> {
-  const form = new URLSearchParams();
-  form.set("username", email);
-  form.set("password", password);
+/** A plain link can't send the Authorization header, so fetch and save the file. */
+export async function download(path: string, filename: string): Promise<void> {
+  const res = await authorized(path);
+  const url = URL.createObjectURL(await res.blob());
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = filename;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
 
-  const res = await fetch(`${API_URL}/api/v1/auth/login`, {
+export async function login(email: string, password: string): Promise<void> {
+  // not authorized(): a 401 here means wrong password, not an expired session
+  const res = await send("/api/v1/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
-    body: form,
+    body: new URLSearchParams({ username: email, password }),
   });
-
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({ detail: "Login failed" }));
-    throw new ApiError(res.status, body.detail ?? "Login failed");
-  }
-
   const data = (await res.json()) as { access_token: string };
-  localStorage.setItem("access_token", data.access_token);
-  return data.access_token;
+  localStorage.setItem(TOKEN_KEY, data.access_token);
 }
 
 export function logout(): void {
-  localStorage.removeItem("access_token");
+  localStorage.removeItem(TOKEN_KEY);
 }
 
 export function isAuthenticated(): boolean {

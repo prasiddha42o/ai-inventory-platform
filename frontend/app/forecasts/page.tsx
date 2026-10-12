@@ -1,47 +1,23 @@
 "use client";
 
-import { Suspense, useEffect, useState } from "react";
-import { useSearchParams, useRouter } from "next/navigation";
+import { Suspense } from "react";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { DemandTrendChart, type TrendPoint } from "@/components/charts/DemandTrendChart";
 import { ShapWaterfallChart } from "@/components/charts/ShapWaterfallChart";
-import { api, ApiError } from "@/lib/api";
-import type { ForecastExplanation, ForecastResult, Product } from "@/lib/types";
+import { ProductPicker, useSelectedProduct } from "@/components/ProductPicker";
+import { ErrorMessage, Muted } from "@/components/ui/feedback";
+import { useApi } from "@/lib/useApi";
+import type { ForecastExplanation, ForecastResult } from "@/lib/types";
 
 function ForecastsInner() {
-  const searchParams = useSearchParams();
-  const router = useRouter();
-  const productId = searchParams.get("product");
+  const { productId, products, select } = useSelectedProduct();
+  const forecast = useApi<ForecastResult[]>(productId && `/api/v1/training/forecasts/${productId}`);
+  const hasForecast = (forecast.data?.length ?? 0) > 0;
+  const explained = useApi<ForecastExplanation>(hasForecast ? `/api/v1/explanations/${productId}` : null);
+  const explanation = explained.data;
 
-  const [products, setProducts] = useState<Product[]>([]);
-  const [forecasts, setForecasts] = useState<ForecastResult[]>([]);
-  const [explanation, setExplanation] = useState<ForecastExplanation | null>(null);
-  const [explanationError, setExplanationError] = useState<string | null>(null);
-
-  useEffect(() => {
-    api.get<Product[]>("/api/v1/products").then((res) => {
-      setProducts(res);
-      if (!productId && res.length > 0) {
-        router.replace(`/forecasts?product=${res[0].id}`);
-      }
-    });
-  }, [productId, router]);
-
-  useEffect(() => {
-    if (!productId) return;
-
-    api.get<ForecastResult[]>(`/api/v1/training/forecasts/${productId}`).then(setForecasts);
-
-    setExplanation(null);
-    setExplanationError(null);
-    api
-      .get<ForecastExplanation>(`/api/v1/explanations/${productId}`)
-      .then(setExplanation)
-      .catch((err) => setExplanationError(err instanceof ApiError ? err.message : "No explanation available"));
-  }, [productId]);
-
-  const trend: TrendPoint[] = forecasts.map((f) => ({
+  const trend: TrendPoint[] = (forecast.data ?? []).map((f) => ({
     date: f.forecast_date,
     value: f.predicted_quantity,
     lower: f.confidence_lower,
@@ -50,37 +26,38 @@ function ForecastsInner() {
 
   return (
     <AppShell>
-      <div className="mb-6 flex items-center justify-between">
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-2xl font-bold">Forecasts</h1>
-        <select
-          className="h-10 rounded-md border border-border bg-background px-3 text-sm"
-          value={productId ?? ""}
-          onChange={(e) => router.push(`/forecasts?product=${e.target.value}`)}
-        >
-          {products.map((p) => (
-            <option key={p.id} value={p.id}>
-              {p.name}
-            </option>
-          ))}
-        </select>
+        {products.data && products.data.length > 0 && (
+          <ProductPicker products={products.data} value={productId} onChange={select} />
+        )}
       </div>
 
+      {products.error && <ErrorMessage message={products.error} onRetry={products.reload} />}
+      {products.data?.length === 0 && <Muted>Add a product first, then train a forecast for it.</Muted>}
+
       <div className="grid gap-6 lg:grid-cols-2">
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
             <CardTitle>Predicted demand</CardTitle>
             <CardDescription>Forecast horizon from the most recent training job</CardDescription>
           </CardHeader>
           <CardContent>
-            <DemandTrendChart data={trend} label="Predicted units" />
+            {forecast.error ? (
+              <ErrorMessage message={forecast.error} onRetry={forecast.reload} />
+            ) : forecast.loading ? (
+              <Muted>Loading…</Muted>
+            ) : (
+              <DemandTrendChart data={trend} label="Predicted units" />
+            )}
           </CardContent>
         </Card>
 
-        <Card>
+        <Card className="min-w-0">
           <CardHeader>
             <CardTitle>Why this forecast?</CardTitle>
             <CardDescription>
-              {explanation ? `Drivers of the ${explanation.horizon_days}-day total — ${explanation.model_used}` : "Explainable AI (SHAP)"}
+              {explanation ? `Drivers of the ${explanation.horizon_days}-day total — ${explanation.model_used}` : "What drives the forecast up or down"}
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -91,9 +68,12 @@ function ForecastsInner() {
                 total={explanation.predicted_total}
               />
             ) : (
-              <p className="text-sm text-muted-foreground">
-                {explanationError ?? "Run a training job on this product to see its forecast explanation."}
-              </p>
+              <Muted>
+                {explained.error ??
+                  (hasForecast || forecast.loading
+                    ? "Loading…"
+                    : "Run a training job on this product to see its forecast explanation.")}
+              </Muted>
             )}
           </CardContent>
         </Card>

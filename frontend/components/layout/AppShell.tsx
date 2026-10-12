@@ -35,36 +35,40 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   if (!authChecked) return null;
 
   return (
-    <div className="flex min-h-screen">
-      <aside className="flex w-64 flex-col border-r border-border bg-card p-4">
-        <div className="mb-8 px-2 text-lg font-bold">Inventory AI</div>
-        <nav className="flex flex-1 flex-col gap-1">
-          {NAV_ITEMS.map(({ href, label, icon: Icon }) => (
-            <Link
-              key={href}
-              href={href}
-              className={cn(
-                "flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium transition-colors",
-                pathname?.startsWith(href) ? "bg-primary text-primary-foreground" : "hover:bg-muted",
-              )}
-            >
-              <Icon className="h-4 w-4" />
-              {label}
-            </Link>
-          ))}
+    <div className="flex min-h-screen flex-col md:flex-row">
+      <aside className="border-b border-border bg-card p-2 md:sticky md:top-0 md:flex md:h-screen md:w-64 md:shrink-0 md:flex-col md:border-b-0 md:border-r md:p-4">
+        <div className="hidden px-2 text-lg font-bold md:mb-8 md:block">Inventory AI</div>
+        <nav aria-label="Main" className="flex gap-1 overflow-x-auto md:flex-1 md:flex-col">
+          {NAV_ITEMS.map(({ href, label, icon: Icon }) => {
+            const active = pathname === href || pathname?.startsWith(`${href}/`);
+            return (
+              <Link
+                key={href}
+                href={href}
+                aria-current={active ? "page" : undefined}
+                className={cn(
+                  "flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium transition-colors md:gap-3",
+                  active ? "bg-primary text-primary-foreground" : "hover:bg-muted",
+                )}
+              >
+                <Icon className="hidden h-4 w-4 sm:block" aria-hidden />
+                {label}
+              </Link>
+            );
+          })}
+          <button
+            onClick={() => {
+              logout();
+              router.replace("/login");
+            }}
+            className="flex shrink-0 items-center gap-2 whitespace-nowrap rounded-md px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted md:mt-auto md:gap-3"
+          >
+            <LogOut className="hidden h-4 w-4 sm:block" aria-hidden />
+            Sign out
+          </button>
         </nav>
-        <button
-          onClick={() => {
-            logout();
-            router.push("/login");
-          }}
-          className="flex items-center gap-3 rounded-md px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted"
-        >
-          <LogOut className="h-4 w-4" />
-          Sign out
-        </button>
       </aside>
-      <main className="flex-1 overflow-y-auto p-8">{children}</main>
+      <main className="min-w-0 flex-1 p-4 md:p-8">{children}</main>
     </div>
   );
 }

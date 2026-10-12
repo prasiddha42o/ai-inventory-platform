@@ -7,8 +7,8 @@ import type { LeaderboardRow } from "@/lib/types";
  * requested or not -- app.ml.bench.BASELINE_MODELS). Sorted by RMSE, the
  * same metric app.ml.bench.pick_best_model uses to choose a winner.
  *
- * MASE is scaled so that 1.0 means "exactly as accurate as a season-lagged
- * naive forecast on its own training fold" -- below 1 beats that baseline,
+ * MASE is scaled so that 1.0 means "exactly as accurate as repeating
+ * last week was, on its own training fold" -- below 1 beats that baseline,
  * above 1 is worse. The marker column makes that reference point visible
  * per row rather than asking someone to remember what "1.0" means.
  */
@@ -21,7 +21,7 @@ export function ModelLeaderboard({ rows, bestModel }: { rows: LeaderboardRow[]; 
 
   return (
     <div className="overflow-x-auto">
-      <table className="w-full text-sm">
+      <table className="w-full whitespace-nowrap text-sm">
         <thead>
           <tr className="border-b border-border text-left text-xs uppercase text-muted-foreground">
             <th className="py-2 pr-4 font-medium">Model</th>
@@ -56,7 +56,7 @@ export function ModelLeaderboard({ rows, bestModel }: { rows: LeaderboardRow[]; 
                   ) : (
                     <span
                       className={mase < 1 ? "text-optimal" : "text-warning"}
-                      title="1.0 = exactly as accurate as the seasonal-naive baseline on its own training fold"
+                      title="1.0 = exactly as accurate as repeating last week was over the training history"
                     >
                       {mase.toFixed(2)}
                       {mase < 1 ? " (beats naive)" : " (worse than naive)"}

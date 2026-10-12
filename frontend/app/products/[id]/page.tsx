@@ -1,199 +1,250 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import Link from "next/link";
+import { useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
-import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
-import { UrgencyBadge } from "@/components/ui/badge";
-import { DemandTrendChart, type TrendPoint } from "@/components/charts/DemandTrendChart";
+import { ProductForm } from "@/components/ProductForm";
+import { DemandTrendChart } from "@/components/charts/DemandTrendChart";
 import { ModelLeaderboard } from "@/components/tables/ModelLeaderboard";
-import { api, ApiError } from "@/lib/api";
-import type { InventoryRecommendation, Product, TrainingJob } from "@/lib/types";
+import { UrgencyBadge } from "@/components/ui/badge";
+import { Button, LinkButton } from "@/components/ui/button";
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
+import { ErrorMessage, Muted, Row } from "@/components/ui/feedback";
+import { api, download, errorMessage } from "@/lib/api";
+import { useApi } from "@/lib/useApi";
+import type { InventoryRecommendation, Product, SalesRecord, TrainingJob } from "@/lib/types";
 
 const MODEL_OPTIONS = ["linear_regression", "random_forest", "xgboost", "prophet", "pytorch_lstm"];
-
-interface SalesRecord {
-  record_date: string;
-  quantity_sold: number;
-}
+const EXPORTS = [
+  { kind: "csv", label: "CSV", file: "forecast.csv" },
+  { kind: "excel", label: "Excel", file: "report.xlsx" },
+  { kind: "pdf", label: "PDF", file: "summary.pdf" },
+];
+const POLL_MS = 3000;
+const isActive = (job: TrainingJob) => job.status === "PENDING" || job.status === "RUNNING";
 
 export default function ProductDetailPage({ params }: { params: { id: string } }) {
-  const [product, setProduct] = useState<Product | null>(null);
-  const [sales, setSales] = useState<SalesRecord[]>([]);
-  const [recommendation, setRecommendation] = useState<InventoryRecommendation | null>(null);
-  const [job, setJob] = useState<TrainingJob | null>(null);
+  const router = useRouter();
+  const product = useApi<Product>(`/api/v1/products/${params.id}`);
+  const sales = useApi<SalesRecord[]>(`/api/v1/sales/${params.id}`);
+  const recommendations = useApi<InventoryRecommendation[]>("/api/v1/inventory/recommendations");
+  const jobs = useApi<TrainingJob[]>("/api/v1/training/jobs");
+
+  const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
 
-  function load() {
-    api.get<Product>(`/api/v1/products/${params.id}`).then(setProduct);
-    api.get<SalesRecord[]>(`/api/v1/sales/${params.id}`).then(setSales);
-    api
-      .get<InventoryRecommendation>(`/api/v1/inventory/recommendations/${params.id}`)
-      .then(setRecommendation)
-      .catch(() => setRecommendation(null));
-  }
+  const recommendation = recommendations.data?.find((r) => r.product_id === params.id) ?? null;
+  const latestJob = jobs.data?.[0] ?? null; // newest first
+  const training = latestJob !== null && isActive(latestJob);
+  const summary = jobs.data?.find((j) => j.status === "COMPLETED" && j.metrics_summary?.[params.id])?.metrics_summary?.[
+    params.id
+  ];
 
-  useEffect(load, [params.id]);
+  // Follows a job even if it was started before this page was opened. The
+  // dependency on jobs.data schedules the next poll once this one is in.
+  const { data: jobList, error: jobsError, reload: reloadJobs } = jobs;
+  useEffect(() => {
+    if (!training) return;
+    const timer = setTimeout(reloadJobs, POLL_MS);
+    return () => clearTimeout(timer);
+  }, [training, jobList, jobsError, reloadJobs]);
 
-  async function startTraining() {
+  async function run(action: () => Promise<unknown>, failure: string) {
     setBusy(true);
     setMessage(null);
     try {
-      const created = await api.post<TrainingJob>("/api/v1/training/jobs", {
-        selected_models: MODEL_OPTIONS,
-        horizon: 7,
-        min_train_size: 30,
-      });
-      setJob(created);
-      pollJob(created.id);
+      await action();
     } catch (err) {
-      setMessage(err instanceof ApiError ? err.message : "Failed to start training");
-      setBusy(false);
-    }
-  }
-
-  function pollJob(jobId: string) {
-    const interval = setInterval(async () => {
-      const updated = await api.get<TrainingJob>(`/api/v1/training/jobs/${jobId}`);
-      setJob(updated);
-      if (updated.status === "COMPLETED" || updated.status === "FAILED") {
-        clearInterval(interval);
-        setBusy(false);
-      }
-    }, 2000);
-  }
-
-  async function generateRecommendation() {
-    setBusy(true);
-    setMessage(null);
-    try {
-      const rec = await api.post<InventoryRecommendation>(
-        `/api/v1/inventory/recommendations/${params.id}/generate`,
-        { service_level: 0.95, on_order: 0 },
-      );
-      setRecommendation(rec);
-    } catch (err) {
-      setMessage(err instanceof ApiError ? err.message : "Failed to generate recommendation");
+      setMessage(errorMessage(err, failure));
     } finally {
       setBusy(false);
     }
   }
 
-  const trend: TrendPoint[] = sales
-    .slice()
-    .sort((a, b) => a.record_date.localeCompare(b.record_date))
-    .map((s) => ({ date: s.record_date, value: s.quantity_sold }));
+  const startTraining = () =>
+    run(async () => {
+      await api.post("/api/v1/training/jobs", { selected_models: MODEL_OPTIONS, horizon: 7, min_train_size: 30 });
+      reloadJobs();
+    }, "Failed to start training");
+
+  const generateRecommendation = () =>
+    run(async () => {
+      await api.post(`/api/v1/inventory/recommendations/${params.id}/generate`, {});
+      recommendations.reload();
+    }, "Failed to generate recommendation");
+
+  const remove = () => {
+    if (!window.confirm("Delete this product with all its sales history and forecasts? This can't be undone.")) return;
+    run(async () => {
+      await api.delete(`/api/v1/products/${params.id}`);
+      router.replace("/products");
+    }, "Failed to delete product");
+  };
+
+  if (!product.data) {
+    return (
+      <AppShell>
+        {product.error ? <ErrorMessage message={product.error} onRetry={product.reload} /> : <Muted>Loading…</Muted>}
+      </AppShell>
+    );
+  }
+  const { data } = product;
+  const skippedHere = latestJob?.status === "COMPLETED" && !latestJob.metrics_summary?.[params.id];
 
   return (
     <AppShell>
-      {product ? (
-        <>
-          <div className="mb-6 flex items-center justify-between">
-            <div>
-              <h1 className="text-2xl font-bold">{product.name}</h1>
-              <p className="text-sm text-muted-foreground">
-                {product.sku} · Lead time {product.lead_time_days}d · {product.current_stock} {product.unit} in
-                stock
-              </p>
+      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold">{data.name}</h1>
+          <p className="text-sm text-muted-foreground">
+            {data.sku} · Lead time {data.lead_time_days}d · {data.current_stock} {data.unit} in stock
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <LinkButton variant="outline" href={`/products/${data.id}/upload`}>
+            Upload CSV
+          </LinkButton>
+          <LinkButton variant="outline" href={`/products/${data.id}/predict`}>
+            Predict
+          </LinkButton>
+          <LinkButton variant="outline" href={`/forecasts?product=${data.id}`}>
+            View forecasts
+          </LinkButton>
+          <LinkButton variant="outline" href={`/simulation?product=${data.id}`}>
+            What-if simulator
+          </LinkButton>
+          <Button variant="outline" onClick={() => setEditing((v) => !v)}>
+            {editing ? "Close editor" : "Edit"}
+          </Button>
+          <Button variant="destructive" onClick={remove} disabled={busy}>
+            Delete
+          </Button>
+        </div>
+      </div>
+
+      {editing && (
+        <Card className="mb-6">
+          <CardHeader>
+            <CardTitle>Edit product</CardTitle>
+          </CardHeader>
+          <CardContent>
+            <ProductForm
+              product={data}
+              onCancel={() => setEditing(false)}
+              onSubmit={async (values) => {
+                await api.patch(`/api/v1/products/${data.id}`, values);
+                setEditing(false);
+                product.reload();
+              }}
+            />
+          </CardContent>
+        </Card>
+      )}
+
+      <div className="grid gap-6 lg:grid-cols-3">
+        <Card className="min-w-0 lg:col-span-2">
+          <CardHeader>
+            <CardTitle>Demand history</CardTitle>
+            <CardDescription>Daily units sold</CardDescription>
+          </CardHeader>
+          <CardContent>
+            {sales.error ? (
+              <ErrorMessage message={sales.error} onRetry={sales.reload} />
+            ) : sales.loading ? (
+              <Muted>Loading…</Muted>
+            ) : (
+              <DemandTrendChart
+                data={(sales.data ?? []).map((s) => ({ date: s.record_date, value: s.quantity_sold }))}
+                label="Units sold"
+              />
+            )}
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>Reorder recommendation</CardTitle>
+            {recommendation && (
+              <CardDescription>
+                From {new Date(recommendation.generated_at).toLocaleString()}, at {recommendation.current_stock}{" "}
+                {data.unit} in stock
+              </CardDescription>
+            )}
+          </CardHeader>
+          <CardContent className="flex flex-col gap-3">
+            {recommendations.error && (
+              <ErrorMessage message={recommendations.error} onRetry={recommendations.reload} />
+            )}
+            {recommendation ? (
+              <>
+                <Row label="Status" value={<UrgencyBadge status={recommendation.urgency_status} />} />
+                <Row label="Safety stock" value={recommendation.safety_stock} />
+                <Row label="Reorder point" value={recommendation.reorder_point} />
+                <Row label="Recommended qty" value={recommendation.recommended_purchase_qty} />
+              </>
+            ) : (
+              !recommendations.loading && !recommendations.error && <Muted>No recommendation yet.</Muted>
+            )}
+
+            <div className="mt-2 flex flex-col gap-2">
+              <Button onClick={startTraining} disabled={busy || training}>
+                {training ? `Training… (${latestJob.status.toLowerCase()})` : "Run training job"}
+              </Button>
+              <p className="text-xs text-muted-foreground">Trains every product; can take several minutes.</p>
+              <Button variant="outline" onClick={generateRecommendation} disabled={busy || training}>
+                Generate recommendation
+              </Button>
             </div>
-            <div className="flex gap-2">
-              <Link href={`/products/${product.id}/upload`}>
-                <Button variant="outline">Upload CSV</Button>
-              </Link>
-              <Link href={`/products/${product.id}/predict`}>
-                <Button variant="outline">Predict</Button>
-              </Link>
-              <Link href={`/forecasts?product=${product.id}`}>
-                <Button variant="outline">View forecasts</Button>
-              </Link>
-              <Link href={`/simulation?product=${product.id}`}>
-                <Button variant="outline">What-if simulator</Button>
-              </Link>
+
+            <div className="flex items-center gap-2 text-sm">
+              <span className="text-muted-foreground">Export forecast</span>
+              {EXPORTS.map(({ kind, label, file }) => (
+                <Button
+                  key={kind}
+                  size="sm"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() =>
+                    run(() => download(`/api/v1/export/${data.id}/${kind}`, `${data.sku}_${file}`), "Export failed")
+                  }
+                >
+                  {label}
+                </Button>
+              ))}
             </div>
-          </div>
 
-          <div className="grid gap-6 lg:grid-cols-3">
-            <Card className="lg:col-span-2">
-              <CardHeader>
-                <CardTitle>Demand history</CardTitle>
-                <CardDescription>Daily units sold</CardDescription>
-              </CardHeader>
-              <CardContent>
-                <DemandTrendChart data={trend} label="Units sold" />
-              </CardContent>
-            </Card>
+            <div aria-live="polite" className="flex flex-col gap-2">
+              {message && <ErrorMessage message={message} />}
+              {jobs.error && <ErrorMessage message={jobs.error} onRetry={reloadJobs} />}
+              {summary && !training && <p className="text-sm">Best model: {summary.best_model}</p>}
+              {latestJob?.status === "FAILED" && (
+                <p className="break-words text-sm text-critical">Last training failed: {latestJob.error_message}</p>
+              )}
+              {skippedHere && (
+                <p className="break-words text-sm text-warning">
+                  Not forecast in the last training. {latestJob.error_message}
+                </p>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
 
-            <Card>
-              <CardHeader>
-                <CardTitle>Reorder recommendation</CardTitle>
-              </CardHeader>
-              <CardContent className="flex flex-col gap-3">
-                {recommendation ? (
-                  <>
-                    <div className="flex items-center justify-between">
-                      <span className="text-sm text-muted-foreground">Status</span>
-                      <UrgencyBadge status={recommendation.urgency_status} />
-                    </div>
-                    <Row label="Safety stock" value={recommendation.safety_stock} />
-                    <Row label="Reorder point" value={recommendation.reorder_point} />
-                    <Row label="Recommended qty" value={recommendation.recommended_purchase_qty} />
-                  </>
-                ) : (
-                  <p className="text-sm text-muted-foreground">No recommendation yet.</p>
-                )}
-
-                <div className="mt-2 flex flex-col gap-2">
-                  <Button onClick={startTraining} disabled={busy}>
-                    {job && (job.status === "PENDING" || job.status === "RUNNING")
-                      ? `Training… (${job.status})`
-                      : "Run training job"}
-                  </Button>
-                  <Button variant="outline" onClick={generateRecommendation} disabled={busy}>
-                    Generate recommendation
-                  </Button>
-                </div>
-                {message && <p className="text-sm text-critical">{message}</p>}
-                {job?.status === "COMPLETED" && (
-                  <p className="text-sm text-optimal">Best model: {job.best_model_name}</p>
-                )}
-                {job?.status === "FAILED" && <p className="text-sm text-critical">{job.error_message}</p>}
-              </CardContent>
-            </Card>
-          </div>
-
-          {job?.status === "COMPLETED" && job.metrics_summary?.[product.id] && (
-            <Card className="mt-6">
-              <CardHeader>
-                <CardTitle>Model leaderboard</CardTitle>
-                <CardDescription>
-                  Rolling-CV mean metrics per candidate model, including the always-on seasonal_naive/
-                  moving_average baselines. sigma_d source for the current recommendation:{" "}
-                  {job.metrics_summary[product.id].residual_std !== null ? "model residual" : "historical fallback"}.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <ModelLeaderboard
-                  rows={job.metrics_summary[product.id].leaderboard}
-                  bestModel={job.metrics_summary[product.id].best_model}
-                />
-              </CardContent>
-            </Card>
-          )}
-        </>
-      ) : (
-        <p className="text-sm text-muted-foreground">Loading…</p>
+      {summary && (
+        <Card className="mt-6">
+          <CardHeader>
+            <CardTitle>Model leaderboard</CardTitle>
+            <CardDescription>
+              Error predicting total demand over the forecast horizon, averaged over rolling backtests. The two
+              baselines always run.
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <ModelLeaderboard rows={summary.leaderboard} bestModel={summary.best_model} />
+          </CardContent>
+        </Card>
       )}
     </AppShell>
-  );
-}
-
-function Row({ label, value }: { label: string; value: number }) {
-  return (
-    <div className="flex items-center justify-between text-sm">
-      <span className="text-muted-foreground">{label}</span>
-      <span className="font-medium">{value}</span>
-    </div>
   );
 }

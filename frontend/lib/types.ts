@@ -5,8 +5,9 @@ export interface Product {
   category: string | null;
   brand: string | null;
   supplier: string | null;
-  purchase_price: number;
-  selling_price: number;
+  // decimals arrive as strings, to keep them exact
+  purchase_price: string;
+  selling_price: string;
   current_stock: number;
   min_stock: number;
   max_stock: number;
@@ -35,9 +36,8 @@ export interface LeaderboardRow {
 export interface ProductTrainingSummary {
   best_model: string;
   metrics: ModelMetrics;
-  // sigma_d source used for this product's safety stock: "model_residual"
-  // (persisted per-fold forecast error) or "historical_fallback" (no
-  // residual data yet, fell back to historical demand std).
+  // per-day forecast error behind this product's safety stock; null when
+  // there were too few folds to measure it
   residual_std: number | null;
   leaderboard: LeaderboardRow[];
 }
@@ -48,7 +48,9 @@ export interface TrainingJob {
   selected_models: string[];
   best_model_name: string | null;
   metrics_summary: Record<string, ProductTrainingSummary> | null;
+  // on a COMPLETED job: which products were skipped, and why
   error_message: string | null;
+  created_at: string;
   started_at: string | null;
   completed_at: string | null;
 }
@@ -124,17 +126,16 @@ export interface CsvCommitResponse {
   rows_inserted: number;
   rows_rejected: number;
   rejected_reasons: string[];
+  rows_already_present: number;
+  duplicates_removed: number;
+  outliers_flagged: number;
+  warnings: string[];
 }
 
-export interface PredictionRequest {
-  model_name: string;
-  forecast_date: string;
-  unit_price?: number;
-  promo_active?: boolean;
-  discount_percentage?: number;
-  is_holiday?: boolean;
-  weather_condition?: string;
-  temperature_celsius?: number;
+export interface SalesRecord {
+  id: string;
+  record_date: string;
+  quantity_sold: number;
 }
 
 export interface PredictionResponse {
