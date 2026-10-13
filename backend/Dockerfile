@@ -2,25 +2,24 @@
 # (ad-hoc predictions, explanations), so it needs everything the worker does.
 FROM python:3.11-slim
 
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home --uid 10001 app
+RUN useradd --create-home --uid 10001 app
 
 WORKDIR /app
 
 # CPU-only torch; the default Linux wheels bundle several GB of CUDA libraries
 COPY requirements.txt .
-RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt
+RUN pip install --no-cache-dir --extra-index-url https://download.pytorch.org/whl/cpu -r requirements.txt \
+    && pip uninstall -y nvidia-nccl-cu12  # 400 MB of multi-GPU support xgboost pulls in
 
 # a named volume mounted here takes over this ownership
 RUN mkdir /app/model_artifacts && chown app:app /app/model_artifacts
 USER app
 
-# Prophet needs a compiled CmdStan, which pip doesn't install. Without it Prophet
-# only fails once a model is fit, so fail the build instead.
-RUN python -c "import cmdstanpy; cmdstanpy.install_cmdstan(cores=2)" \
-    && python -c "from prophet import Prophet; Prophet()"
+# Prophet's wheel bundles its Stan backend. If that ever breaks it only shows once
+# a model is fit, so fit one here and fail the build instead.
+RUN python -c "import pandas as pd; from prophet import Prophet; \
+    Prophet().fit(pd.DataFrame({'ds': pd.date_range('2025-01-01', periods=30), 'y': range(30)}))" \
+    && python -c "import torch, xgboost, shap"
 
 COPY . .
 

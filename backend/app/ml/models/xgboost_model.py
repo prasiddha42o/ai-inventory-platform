@@ -24,7 +24,7 @@ class XGBoostModel(ForecastModel):
         n_estimators: int = 400,
         max_depth: int = 6,
         learning_rate: float = 0.05,
-        n_jobs: int = 4,
+        n_jobs: int = 1,
         **hyperparameters,
     ):
         super().__init__(
@@ -35,9 +35,7 @@ class XGBoostModel(ForecastModel):
         )
         import xgboost as xgb
 
-        # n_jobs bounded rather than -1 -- see RandomForestModel for why: unbounded
-        # thread pools from multiple libraries in one worker process can deadlock
-        # rather than crash, which is easy to miss without a combined smoke test.
+        # one thread -- see RandomForestModel
         self._model = xgb.XGBRegressor(
             n_estimators=n_estimators,
             max_depth=max_depth,

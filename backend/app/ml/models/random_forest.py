@@ -11,12 +11,10 @@ class RandomForestModel(ForecastModel):
     name = "random_forest"
     architecture_type = "ensemble_bagging"
 
-    def __init__(self, n_estimators: int = 300, max_depth: int | None = 8, n_jobs: int = 4, **hyperparameters):
+    def __init__(self, n_estimators: int = 300, max_depth: int | None = 8, n_jobs: int = 1, **hyperparameters):
         super().__init__(n_estimators=n_estimators, max_depth=max_depth, **hyperparameters)
-        # n_jobs is intentionally bounded (not -1): the training worker benchmarks
-        # several models back-to-back in one process, and letting each grab every
-        # core causes thread-pool oversubscription against xgboost/torch's own
-        # pools -- observed as a hang, not a crash, so it's easy to miss in testing.
+        # One thread: a product's history is a few hundred rows, where threads cost
+        # more than they save, and app.ml.bench already runs a process per core.
         self._model = RandomForestRegressor(
             n_estimators=n_estimators,
             max_depth=max_depth,

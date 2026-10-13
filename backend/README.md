@@ -16,18 +16,6 @@ uvicorn app.main:app --reload
 celery -A app.workers.celery_app worker --loglevel=info
 ```
 
-If you'll be training models locally (running the Celery worker, or the
-notebook in `notebooks/`), Prophet needs a one-time compiled toolchain that
-`pip install` alone doesn't set up:
-
-```bash
-python -c "import cmdstanpy; cmdstanpy.install_cmdstan()"
-```
-
-Without it, `ProphetModel.fit()` fails with `AttributeError: 'Prophet'
-object has no attribute 'stan_backend'` -- only at fit time, not at import,
-so it's easy to not notice until you actually try to train.
-
 ## Tests
 
 ```bash

@@ -170,6 +170,22 @@ class TestForecastingJourney:
         alice.call("POST", "/training/jobs", 409, json=body)
         bob.call("POST", "/training/jobs", 201, json=body)
 
+    def test_worker_restart_releases_an_interrupted_job(self, alice, bob):
+        from app.db.session import SessionLocal
+        from app.models import TrainingJob
+        from app.workers.tasks import fail_interrupted_jobs
+
+        body = {"selected_models": ["linear_regression"]}
+        running = alice.call("POST", "/training/jobs", 201, json=body)["id"]
+        queued = bob.call("POST", "/training/jobs", 201, json=body)["id"]
+        with SessionLocal() as db:
+            db.get(TrainingJob, running).status = "RUNNING"
+            db.commit()
+        fail_interrupted_jobs()
+        assert alice.call("GET", f"/training/jobs/{running}")["status"] == "FAILED"
+        assert bob.call("GET", f"/training/jobs/{queued}")["status"] == "PENDING"  # still in the queue
+        alice.call("POST", "/training/jobs", 201, json=body)
+
     def test_jobs_list_newest_first(self, alice):
         first = alice.train("linear_regression")["id"]
         second = alice.call("POST", "/training/jobs", 201, json={"selected_models": ["xgboost"]})["id"]

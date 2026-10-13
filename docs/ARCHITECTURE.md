@@ -82,8 +82,10 @@ the integration tests checks each one. SKUs are unique per user.
   needs the proxy's forwarded client address, or all clients share one.
 - **Forecasts from direct models are flat** across the horizon: they predict one total,
   spread evenly for display.
-- **Training covers the whole workspace** and one job runs at a time: about four minutes
+- **Training covers the whole workspace** and one job runs at a time: about two to three minutes
   for five products with every model.
+- **One worker is assumed.** On start it fails any job still marked running, since that
+  job died with the previous worker; a second worker would need a per-worker lease.
 - **Holidays are a short fixed-date US list.**
 - **The WebSocket progress channel polls the DB** rather than subscribing to a broker
   pubsub channel. Simple, and fast enough at these job durations; would need to change

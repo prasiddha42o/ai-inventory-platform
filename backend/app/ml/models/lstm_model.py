@@ -90,10 +90,8 @@ class LSTMModel(ForecastModel):
         import torch
         import torch.nn as nn
 
-        # bounded for the same reason RandomForest/XGBoost bound n_jobs: several
-        # models train back-to-back in one worker process, and torch's default
-        # of "use every core" fights their thread pools for the same cores.
-        torch.set_num_threads(4)
+        # one thread -- see RandomForestModel
+        torch.set_num_threads(1)
 
         series = y.to_numpy(dtype="float32")
         self._mean, self._std = float(series.mean()), float(series.std() or 1.0)
