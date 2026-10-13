@@ -31,9 +31,3 @@ def get_model(name: str, **hyperparameters) -> ForecastModel:
         available = ", ".join(sorted(MODEL_REGISTRY))
         raise ValueError(f"Unknown model '{name}'. Available: {available}")
     return MODEL_REGISTRY[name](**hyperparameters)
-
-
-def register_model(cls: type[ForecastModel]) -> type[ForecastModel]:
-    """Decorator for adding a model class to the registry."""
-    MODEL_REGISTRY[cls.name] = cls
-    return cls

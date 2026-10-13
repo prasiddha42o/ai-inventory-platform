@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { LayoutDashboard, Package, LineChart, SlidersHorizontal, LogOut } from "lucide-react";
@@ -14,25 +14,24 @@ const NAV_ITEMS = [
   { href: "/simulation", label: "What-If Simulator", icon: SlidersHorizontal },
 ];
 
+// also fires when another tab signs out
+function subscribe(onChange: () => void) {
+  window.addEventListener("storage", onChange);
+  return () => window.removeEventListener("storage", onChange);
+}
+
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
-  const [authChecked, setAuthChecked] = useState(false);
+  // null on the server, where there's no localStorage to look in
+  const signedIn = useSyncExternalStore<boolean | null>(subscribe, isAuthenticated, () => null);
 
   useEffect(() => {
-    // Every page under AppShell fires API calls on mount. Without this guard
-    // they'd fire anyway (with no token, or a stale one), 401, and just leave
-    // the page looking broken with no explanation -- reproduced directly:
-    // visiting /dashboard/etc. unauthenticated silently renders empty state
-    // behind a wall of console 401s instead of sending you to /login.
-    if (!isAuthenticated()) {
-      router.replace("/login");
-      return;
-    }
-    setAuthChecked(true);
-  }, [router]);
+    // without this, every page fires calls that 401 and renders empty
+    if (signedIn === false) router.replace("/login");
+  }, [signedIn, router]);
 
-  if (!authChecked) return null;
+  if (!signedIn) return null;
 
   return (
     <div className="flex min-h-screen flex-col md:flex-row">

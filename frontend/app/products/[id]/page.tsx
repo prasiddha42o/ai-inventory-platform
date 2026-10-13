@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { useRouter } from "next/navigation";
+import { useParams, useRouter } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
 import { ProductForm } from "@/components/ProductForm";
 import { DemandTrendChart } from "@/components/charts/DemandTrendChart";
@@ -23,7 +23,8 @@ const EXPORTS = [
 const POLL_MS = 3000;
 const isActive = (job: TrainingJob) => job.status === "PENDING" || job.status === "RUNNING";
 
-export default function ProductDetailPage({ params }: { params: { id: string } }) {
+export default function ProductDetailPage() {
+  const params = useParams<{ id: string }>();
   const router = useRouter();
   const product = useApi<Product>(`/api/v1/products/${params.id}`);
   const sales = useApi<SalesRecord[]>(`/api/v1/sales/${params.id}`);

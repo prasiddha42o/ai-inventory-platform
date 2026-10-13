@@ -1,5 +1,10 @@
 # Notebooks
 
+> These are records of earlier experiments, kept with their original outputs.
+> `demand_forecasting_demo` predates the direct horizon target (it imports
+> `build_future_feature_frame`, since removed) and won't re-run against the current
+> code. For current results, train through the app and read the leaderboard.
+
 ## `inventory_forecasting_benchmark.ipynb`
 
 The heavier, more complete benchmark: 20 SKUs, all 3 PRD horizons (7/30/90
@@ -32,10 +37,9 @@ or Docker needed. Generates realistic synthetic sales history, runs it
 through the real `app.features`/`app.ml` pipeline, benchmarks all 5 PRD
 models with rolling-origin CV, forecasts forward, and explains the winning
 prediction with SHAP. The checked-in copy already has real, executed
-outputs (plots, tables, printed metrics) — open it and read, no need to
-re-run anything.
+outputs (plots, tables, printed metrics) — open it and read.
 
-To re-run it yourself:
+To re-run it, check out the commit it was written at first:
 
 ```bash
 cd backend && pip install -r requirements-dev.txt && cd ..

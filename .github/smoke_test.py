@@ -42,6 +42,11 @@ assert {"xgboost", "prophet", "pytorch_lstm"} <= ran, f"some models failed: only
 assert len(call("GET", f"/training/forecasts/{pid}")) == 7
 call("POST", f"/inventory/recommendations/{pid}/generate", {})
 
+# tracking is best-effort, so training succeeds even when it's broken
+tracking = "http://localhost:5001/api/2.0/mlflow/experiments/get-by-name?experiment_name=inventory-demand-forecasting"
+with urllib.request.urlopen(tracking, timeout=30) as response:
+    assert json.load(response)["experiment"], "the worker logged nothing to MLflow"
+
 for attempt in range(20):
     try:
         with urllib.request.urlopen("http://localhost:3000/login", timeout=10) as response:

@@ -13,7 +13,6 @@ x-backend: &backend
       required: false
   environment: &backend-env
     # DATABASE_URL intentionally not set here -- it comes from backend/.env
-    REDIS_URL: redis://redis:6379/0
     CELERY_BROKER_URL: redis://redis:6379/0
     CELERY_RESULT_BACKEND: redis://redis:6379/1
     MLFLOW_TRACKING_URI: http://mlflow:5000
@@ -31,11 +30,12 @@ services:
     restart: unless-stopped
 
   mlflow:
-    image: ghcr.io/mlflow/mlflow:v2.16.2
+    image: ghcr.io/mlflow/mlflow:v3.18.0
     command: >
       mlflow server --host 0.0.0.0 --port 5000
       --backend-store-uri sqlite:////mlflow/mlflow.db
       --artifacts-destination /mlflow/artifacts
+      --allowed-hosts mlflow:5000,localhost:5001,127.0.0.1:5001
     ports:
       # host-side 5001: port 5000 is commonly claimed on macOS by AirPlay
       # Receiver. Inside the compose network it's still mlflow:5000.

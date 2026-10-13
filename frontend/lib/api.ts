@@ -68,7 +68,9 @@ async function authorized(path: string, options: RequestInit = {}): Promise<Resp
     if (err instanceof ApiError && err.status === 401) {
       // the token expired or was revoked mid-session
       logout();
-      if (!window.location.pathname.startsWith("/login")) window.location.href = "/login";
+      // a full load, not a router push: it also drops the old session's state
+      // eslint-disable-next-line @next/next/no-location-assign-relative-destination
+      if (!window.location.pathname.startsWith("/login")) window.location.assign("/login");
     }
     throw err;
   }

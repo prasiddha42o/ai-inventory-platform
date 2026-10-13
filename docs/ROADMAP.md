@@ -5,7 +5,7 @@
 - [x] Auth (JWT + bcrypt), multi-tenant workspace isolation
 - [x] Product/sales CRUD
 - [x] CSV ingestion: fuzzy schema auto-mapping, null imputation, dedup, IQR/Z outlier
-      flagging, row validation, gapless daily calendar reindexing
+      flagging (reported, not dropped), row validation
 - [x] Feature engineering: time, lag (1/7/30/90), rolling (7/30d), business-driver
       covariates, with an on/off toggle per group (FR-FEAT-01)
 - [x] Five forecasting models: Linear Regression, Random Forest, XGBoost, Prophet,
@@ -25,11 +25,7 @@
       (not just the winner) surfaced to the frontend
 - [x] Optuna hyperparameter search over the winning model's own space, scoped to one
       CV fold; chosen hyperparameters persisted for visibility
-- [x] Model artifact persistence (fitted estimator + imputer/scaler + feature list, one
-      bundle per job/product) — the ad-hoc prediction endpoint reuses a fitted artifact
-      via the same abstraction instead of a bare refit, though it still fits its own
-      (same-day-target) artifact per request rather than reusing a training job's
-      horizon-target one; see Known deviations below
+- [x] Model artifact persistence, used to explain the forecast that was actually made
 - [x] Safety stock / ROP / ROQ engine + 4-tier stockout risk classification, with the
       ROQ and safety-stock-sigma corrections described below
 - [x] SHAP-based forecast explanations (tree + linear models) plus Prophet's own native
@@ -37,7 +33,10 @@
       response shape
 - [x] What-if scenario simulator, well under the 800ms NFR-PERF-01 target
 - [x] CSV/Excel/PDF export (FR-REP-01)
-- [x] Dockerized full stack, GitHub Actions CI
+- [x] Dockerized full stack (non-root, optional local Postgres); CI with integration tests
+      on real Postgres and a full-stack smoke test
+- [x] Product edit/delete, exports, search and training state in the UI; mobile layout
+- [x] Login throttling, authenticated job WebSocket, input validation matching the schema
 
 ## Not yet built
 
@@ -52,9 +51,7 @@
 - [ ] **Row-level security at the DB layer** — currently enforced by consistent
       `user_id` filtering in every route (see Architecture doc); a Postgres RLS policy
       would make that a database-level guarantee instead of a code convention.
-- [ ] npm audit currently reports several `next@14.2.x` advisories with no 14.x fix
-      available; a Next 15/16 migration is the real fix and is being tracked separately
-      from routine dependency bumps given the App Router surface area involved.
+- [ ] **Browser tests in CI** — the UI is type-checked, linted and built there, not driven.
 
 ## Known deviations from the PRD
 
@@ -78,3 +75,6 @@
   demand. Those are different quantities — reusing the horizon-target artifact there
   would silently return a several-day sum labeled as a single day's demand, so the
   endpoint fits its own same-day-target artifact per request instead.
+- **Outliers are inserted and reported, not held back for review.** There is no review
+  screen, and they are usually the promotions a forecast most needs to learn from;
+  dropping one would read as a day with no sales.

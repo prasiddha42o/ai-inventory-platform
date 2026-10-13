@@ -7,13 +7,6 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.db.session import Base
 
 
-class UrgencyStatus:
-    CRITICAL = "CRITICAL"
-    WARNING = "WARNING"
-    OPTIMAL = "OPTIMAL"
-    OVERSTOCKED = "OVERSTOCKED"
-
-
 class InventoryRecommendation(Base):
     """Snapshot of the safety-stock/ROP/ROQ recommendation for a product at a point in time."""
 

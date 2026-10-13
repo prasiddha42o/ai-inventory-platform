@@ -1,6 +1,7 @@
 "use client";
 
 import { cloneElement, useId, useState } from "react";
+import { useParams } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button, LinkButton } from "@/components/ui/button";
@@ -41,7 +42,8 @@ function field<T>(value: T): OverrideField<T> {
   return { enabled: false, value };
 }
 
-export default function PredictPage({ params }: { params: { id: string } }) {
+export default function PredictPage() {
+  const params = useParams<{ id: string }>();
   const [modelName, setModelName] = useState("xgboost");
   // Predictions reach at most 90 days past the last sale, which may be a while
   // ago, so the default is a week after that rather than after today.

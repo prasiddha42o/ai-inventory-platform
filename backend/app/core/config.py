@@ -12,7 +12,6 @@ class Settings(BaseSettings):
 
     app_name: str = "AI Inventory Intelligence Platform"
     environment: str = "development"
-    debug: bool = True
 
     # Auth
     secret_key: str = "insecure-dev-secret-change-me"
@@ -21,10 +20,8 @@ class Settings(BaseSettings):
 
     # Database
     database_url: str = "postgresql+psycopg2://postgres:postgres@localhost:5432/inventory_ai"
-    async_database_url: str = "postgresql+asyncpg://postgres:postgres@localhost:5432/inventory_ai"
 
     # Redis / Celery
-    redis_url: str = "redis://localhost:6379/0"
     celery_broker_url: str = "redis://localhost:6379/0"
     celery_result_backend: str = "redis://localhost:6379/1"
 

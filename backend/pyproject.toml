@@ -15,10 +15,6 @@ ignore = [
 # mapper-configuration time, not at module-import time.
 "app/models/*.py" = ["F821"]
 
-[tool.black]
-line-length = 120
-target-version = ["py311"]
-
 [tool.ruff.lint.isort]
 # backend/alembic (the migrations) would otherwise make ruff treat the alembic
 # package as first-party

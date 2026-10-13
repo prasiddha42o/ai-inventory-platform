@@ -9,8 +9,11 @@ Run all of this from **this directory** (`backend/`), not the repo root —
 cd backend   # skip if you're already here
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-cp .env.example .env
+cp .env.example .env         # then fill it in
+alembic upgrade head
 uvicorn app.main:app --reload
+# and, in another terminal, to run training jobs (needs Redis):
+celery -A app.workers.celery_app worker --loglevel=info
 ```
 
 If you'll be training models locally (running the Celery worker, or the
@@ -28,8 +31,18 @@ so it's easy to not notice until you actually try to train.
 ## Tests
 
 ```bash
-pytest --cov=app --cov-report=term-missing
+pytest                     # unit tests; no services needed
 ```
+
+The integration tests (API and migrations) need a disposable Postgres. Its name must end
+in `_test`, because everything in it is dropped:
+
+```bash
+TEST_DATABASE_URL=postgresql+psycopg2://postgres:postgres@localhost:5432/inventory_test \
+  pytest --cov=app --cov-report=term-missing
+```
+
+Tests never use the database in `.env`.
 
 ## Demo data
 
@@ -52,11 +65,13 @@ This does *not* create forecasts -- run a training job through the app (or
 ```
 app/
   api/routes/     FastAPI routers (auth, products, sales, ingestion, training, inventory, xai, simulation, export)
-  core/           config, security helpers
-  db/             SQLAlchemy engine/session, models
+  core/           config, security helpers, login throttle
+  db/             SQLAlchemy engine/session
   models/         ORM models
   schemas/        Pydantic request/response schemas
   features/       feature engineering (time, lag, rolling, business drivers)
+  ingestion/      CSV column mapping, parsing, cleaning
+  ml/             benchmark, tuning, production fit, artifacts
   ml/models/      forecasting model implementations + registry
   inventory/      safety stock / ROP / ROQ / risk tiering
   xai/            SHAP explanation pipeline

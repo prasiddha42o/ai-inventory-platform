@@ -28,14 +28,10 @@ from datetime import date, timedelta
 from sqlalchemy import select
 
 from app.db.session import SessionLocal
+from app.features.time_features import FIXED_HOLIDAYS_MMDD
 from app.models.product import Product
 from app.models.sales_record import SalesRecord
 from app.models.user import User
-
-# fixed calendar holidays that fall inside the seeded window get a demand bump,
-# matching the same dates app.features.time_features flags as is_holiday so
-# the seeded is_holiday column and the engineered feature agree.
-HOLIDAY_MMDD = {"01-01", "07-04", "09-01", "11-11", "12-25"}
 
 WEATHER_CONDITIONS = ["clear", "cloudy", "rain", "snow"]
 
@@ -175,29 +171,30 @@ PRODUCTS: list[ProductSpec] = [
 ]
 
 
-def _seasonal_temperature(day_index: int, day_of_year: int) -> float:
+def _seasonal_temperature(rng: random.Random, day_of_year: int) -> float:
     # smooth annual cycle (peak ~day 200 / mid-July in the northern hemisphere) + daily noise
     seasonal = 18 + 12 * math.sin((day_of_year - 100) / 365 * 2 * math.pi)
-    return round(seasonal + random.gauss(0, 3), 1)
+    return round(seasonal + rng.gauss(0, 3), 1)
 
 
-def _weather_for_temp(temp_c: float) -> str:
+def _weather_for_temp(rng: random.Random, temp_c: float) -> str:
     if temp_c > 25:
-        return random.choices(["clear", "cloudy"], weights=[0.75, 0.25])[0]
+        return rng.choices(["clear", "cloudy"], weights=[0.75, 0.25])[0]
     if temp_c < 5:
-        return random.choices(["snow", "cloudy", "clear"], weights=[0.4, 0.4, 0.2])[0]
-    return random.choices(WEATHER_CONDITIONS, weights=[0.4, 0.3, 0.25, 0.05])[0]
+        return rng.choices(["snow", "cloudy", "clear"], weights=[0.4, 0.4, 0.2])[0]
+    return rng.choices(WEATHER_CONDITIONS, weights=[0.4, 0.3, 0.25, 0.05])[0]
 
 
 def generate_sales_rows(spec: ProductSpec, start_date: date, days: int) -> list[dict]:
-    rng = random.Random(hash(spec.sku) ^ spec.seed_offset)
+    # a string seed, not hash(): str hashing differs on every Python run
+    rng = random.Random(f"{spec.sku}:{spec.seed_offset}")
     price = spec.selling_price
     rows = []
 
     for i in range(days):
         day = start_date + timedelta(days=i)
         is_weekend = day.weekday() >= 5
-        is_holiday = day.strftime("%m-%d") in HOLIDAY_MMDD
+        is_holiday = day.strftime("%m-%d") in FIXED_HOLIDAYS_MMDD
 
         # occasional price step (both directions) so price_delta has real signal
         if i > 0 and i % spec.price_step_every_days == 0:
@@ -215,8 +212,8 @@ def generate_sales_rows(spec: ProductSpec, start_date: date, days: int) -> list[
         if is_holiday:
             demand *= 1 + spec.holiday_uplift_pct / 100
 
-        temp_c = _seasonal_temperature(i, day.timetuple().tm_yday)
-        weather = _weather_for_temp(temp_c)
+        temp_c = _seasonal_temperature(rng, day.timetuple().tm_yday)
+        weather = _weather_for_temp(rng, temp_c)
         if spec.weather_sensitive and temp_c > 24:
             demand *= 1 + min((temp_c - 24) * 0.04, 0.6)
 
@@ -256,7 +253,6 @@ def seed(email: str, days: int, reset: bool) -> None:
             product = db.scalar(select(Product).where(Product.sku == spec.sku, Product.user_id == user.id))
 
             if product is not None and reset:
-                db.query(SalesRecord).filter(SalesRecord.product_id == product.id).delete()
                 db.delete(product)
                 db.flush()
                 product = None

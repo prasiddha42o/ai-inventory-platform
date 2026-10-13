@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { useParams } from "next/navigation";
 import { AppShell } from "@/components/layout/AppShell";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Button, LinkButton } from "@/components/ui/button";
@@ -10,7 +11,8 @@ import { Badge } from "@/components/ui/badge";
 import { api, errorMessage } from "@/lib/api";
 import type { CsvCommitResponse, CsvPreviewResponse } from "@/lib/types";
 
-export default function UploadCsvPage({ params }: { params: { id: string } }) {
+export default function UploadCsvPage() {
+  const params = useParams<{ id: string }>();
   const [preview, setPreview] = useState<CsvPreviewResponse | null>(null);
   const [manualMappings, setManualMappings] = useState<Record<string, string>>({});
   const [commitResult, setCommitResult] = useState<CsvCommitResponse | null>(null);

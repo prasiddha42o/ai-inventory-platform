@@ -33,6 +33,3 @@ class RandomForestModel(ForecastModel):
     def predict(self, X: pd.DataFrame) -> np.ndarray:
         preds = self._model.predict(X)
         return np.clip(preds, a_min=0, a_max=None)
-
-    def feature_importances(self, feature_names: list[str]) -> dict[str, float]:
-        return dict(zip(feature_names, self._model.feature_importances_.tolist()))
